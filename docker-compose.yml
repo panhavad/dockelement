@@ -1,0 +1,31 @@
+# DockElement - build locally and run behind Cloudflare Tunnel.
+#   docker network create tunnel_net   # once, if it does not exist yet
+#   docker compose up -d --build
+services:
+  dockelement:
+    build:
+      context: .
+      target: app
+    image: dockelement:local
+    pull_policy: build
+    container_name: dockelement
+    restart: unless-stopped
+    environment:
+      - PORT=80
+      - DATA_DIR=/opt/dockelement/data
+      - TZ=${TZ:-UTC}
+      # Keep encrypted secrets portable between hosts/backups (recommended):
+      - APP_SECRET=${APP_SECRET:-}
+      # Public URL used for Google sign-in redirects and webhook links, e.g. https://dock.example.com
+      - PUBLIC_URL=${PUBLIC_URL:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside and outside the container so relative bind mounts in
+      # deployed stacks resolve to real host paths.
+      - /opt/dockelement/data:/opt/dockelement/data
+    networks:
+      - tunnel_net
+
+networks:
+  tunnel_net:
+    external: true

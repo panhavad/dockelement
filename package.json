@@ -1,0 +1,30 @@
+{
+  "name": "dockelement",
+  "version": "0.1.0",
+  "description": "Lightweight Docker stack manager with Git sources, polling deploys and Cloudflare Tunnel publishing.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.10"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:mock": "node scripts/dev.mjs --mock",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "test:report": "node scripts/test-report.mjs",
+    "test:security": "node scripts/security-check.mjs"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "@preact/preset-vite": "^2.10.6",
+    "lucide-preact": "^1.86.0",
+    "preact": "^10.29.8",
+    "qrcode": "^1.5.4",
+    "vite": "^8.4.1"
+  }
+}

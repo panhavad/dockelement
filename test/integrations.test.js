@@ -1,0 +1,75 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startTestEnv, adminClient } from './helpers.js';
+
+let env;
+let admin;
+before(async () => {
+  env = await startTestEnv();
+  admin = await adminClient(env);
+});
+after(() => env.close());
+
+test('GitHub accounts: token is verified, several accounts can be connected, tokens are never returned', async () => {
+  assert.equal((await admin.post('/api/github/accounts', { username: 'demo-user', token: 'bad-token-value' })).status, 400);
+  assert.equal((await admin.post('/api/github/accounts', { username: 'someone-else', token: 'ghp_valid_token_1' })).status, 400, 'username must match the token owner');
+  const a = await admin.post('/api/github/accounts', { username: 'demo-user', token: 'ghp_valid_token_1', label: 'Work' });
+  assert.equal(a.status, 200);
+  assert.equal(a.data.account.login, 'demo-user');
+  assert.equal((await admin.post('/api/github/accounts', { username: 'demo-user', token: 'ghp_valid_token_2' })).status, 409);
+  const list = await admin.get('/api/github/accounts');
+  assert.equal(list.data.accounts.length, 1);
+  assert.ok(!JSON.stringify(list.data).includes('ghp_valid_token_1'));
+});
+
+test('GitHub browsing: repositories, branches, tree and file content', async () => {
+  const id = (await admin.get('/api/github/accounts')).data.accounts[0].id;
+  const repos = (await admin.get(`/api/github/accounts/${id}/repos`)).data.repos;
+  assert.ok(repos.some((r) => r.fullName === 'demo-user/homelab' && r.private));
+  const branches = (await admin.get(`/api/github/accounts/${id}/repos/demo-user/homelab/branches`)).data.branches;
+  assert.deepEqual(branches.map((b) => b.name).sort(), ['dev', 'main']);
+  const tree = (await admin.get(`/api/github/accounts/${id}/repos/demo-user/homelab/tree?ref=main`)).data;
+  assert.ok(tree.entries.some((e) => e.path === 'apps/whoami/compose.yaml'));
+  const file = (await admin.get(`/api/github/accounts/${id}/repos/demo-user/homelab/file?ref=main&path=docker-compose.yml`)).data;
+  assert.match(file.content, /services:/);
+  assert.equal((await admin.get(`/api/github/accounts/${id}/repos/demo-user/homelab/file?ref=main&path=../x`)).status, 400);
+  assert.equal((await admin.get(`/api/github/accounts/${id}/repos/demo-user/missing/branches`)).status, 404);
+});
+
+test('Cloudflare: connect, list tunnels and zones, create and delete tunnels', async () => {
+  assert.equal((await admin.post('/api/cloudflare/accounts', { token: 'invalid-token-xxxxxxxxxxxx' })).status, 400);
+  const c = (await admin.post('/api/cloudflare/accounts', { token: 'cf_valid_token_abcdefghijklmnop' })).data.connection;
+  assert.equal(c.accounts[0].name, 'Demo Account');
+  const acc = c.accounts[0].id;
+  const tunnels = (await admin.get(`/api/cloudflare/accounts/${c.id}/tunnels?accountId=${acc}`)).data.tunnels;
+  assert.ok(tunnels.some((t) => t.name === 'home' && t.status === 'healthy'));
+  const zones = (await admin.get(`/api/cloudflare/accounts/${c.id}/zones?accountId=${acc}`)).data.zones;
+  assert.ok(zones.some((z) => z.name === 'example.com'));
+  assert.equal((await admin.get(`/api/cloudflare/accounts/${c.id}/tunnels?accountId=ffffffffffffffffffffffffffffffff`)).status, 400, 'account must belong to the connection');
+
+  const created = await admin.post(`/api/cloudflare/accounts/${c.id}/tunnels`, { accountId: acc, name: 'new-tunnel' });
+  assert.equal(created.status, 200);
+  assert.equal((await admin.post(`/api/cloudflare/accounts/${c.id}/tunnels`, { accountId: acc, name: 'bad name' })).status, 400);
+  assert.equal((await admin.del(`/api/cloudflare/accounts/${c.id}/tunnels/${created.data.tunnel.id}?accountId=${acc}`)).status, 200);
+});
+
+test('Cloudflare: manual public hostname routes and connector container', async () => {
+  const c = (await admin.get('/api/cloudflare/accounts')).data.connections[0];
+  const acc = c.accounts[0].id;
+  const t = [...env.cloudflare.tunnels.values()].find((x) => x.name === 'home');
+  const put = await admin.put(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes`, { accountId: acc, hostname: 'grafana.example.com', service: 'http://grafana:3000', zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  assert.equal(put.status, 200);
+  assert.ok(put.data.routes.some((r) => r.hostname === 'grafana.example.com'));
+  assert.ok(env.cloudflare.dns.some((d) => d.name === 'grafana.example.com'));
+  assert.equal((await admin.put(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes`, { accountId: acc, hostname: 'x.example.com', service: 'javascript:alert(1)' })).status, 400);
+  const del = await admin.del(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes?accountId=${acc}&hostname=grafana.example.com&zoneId=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`);
+  assert.ok(!del.data.routes.some((r) => r.hostname === 'grafana.example.com'));
+
+  const conn = await admin.post(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/connector`, { accountId: acc, tunnelName: 'home' });
+  assert.equal(conn.status, 200);
+  const inspect = (await admin.get(`/api/docker/containers/${conn.data.containerId}/json`)).data;
+  assert.equal(inspect.Config.Labels['dockelement.tunnel'], t.id);
+  assert.deepEqual(inspect.Config.Cmd, ['tunnel', '--no-autoupdate', 'run']);
+  assert.ok(inspect.Config.Env.some((e) => e.startsWith('TUNNEL_TOKEN=')));
+  assert.ok(Object.keys(inspect.NetworkSettings.Networks).includes('tunnel_net'));
+});

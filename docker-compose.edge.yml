@@ -1,0 +1,44 @@
+# DockElement edge agent - run this on every additional machine you want to manage.
+#   1. Create .env next to this file with the values shown in DockElement > Environments:
+#        EDGE_KEY=...          (required)
+#        TUNNEL_TOKEN=...      (only when DockElement created a Cloudflare tunnel for you)
+#   2. docker network create tunnel_net      # once, if it does not exist yet
+#   3. docker compose -f docker-compose.edge.yml up -d --build                     # you publish the agent yourself
+#      docker compose -f docker-compose.edge.yml --profile tunnel up -d --build    # with the generated Cloudflare tunnel
+services:
+  dockelement-edge:
+    build:
+      context: .
+      target: edge
+    image: dockelement-edge:local
+    pull_policy: build
+    container_name: dockelement-edge
+    restart: unless-stopped
+    environment:
+      - PORT=80
+      - DATA_DIR=/opt/dockelement-edge/data
+      - EDGE_KEY=${EDGE_KEY:?Set EDGE_KEY in .env (copy it from DockElement > Environments)}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside and outside so relative bind mounts in stacks resolve on the host.
+      - /opt/dockelement-edge/data:/opt/dockelement-edge/data
+    networks:
+      - tunnel_net
+
+  # Optional: connector for the tunnel DockElement created for this agent.
+  # It also serves stacks you publish on this machine.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    container_name: dockelement-edge-tunnel
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
+    networks:
+      - tunnel_net
+
+networks:
+  tunnel_net:
+    external: true

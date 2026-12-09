@@ -1,0 +1,244 @@
+import { HttpError, badRequest, notFound, forbidden } from '../lib/http.js';
+import { active } from '../lib/accounts.js';
+import { newId } from '../lib/security.js';
+import { githubClient, validateRepoName } from '../lib/github.js';
+import { cloudflareClient, validateCfId, validateHostname } from '../lib/cloudflare.js';
+import { remoteHead, validateGitUrl, validateBranch } from '../lib/git.js';
+import { dockerErrorMessage } from '../lib/docker.js';
+import { getSettings } from '../lib/accounts.js';
+
+export function registerSourceRoutes(router, svc) {
+  const { store, cfg } = svc;
+
+  const owned = (list, ctx) => list.filter((a) => a.ownerId === ctx.user.id || ctx.user.role === 'admin');
+  const ownerName = (id) => (store.data.users.find((u) => u.id === id) || {}).username || 'deleted user';
+  const findOwned = (list, ctx, id) => {
+    const a = list.find((x) => x.id === id);
+    if (!a) throw notFound('Connection not found.');
+    if (a.ownerId !== ctx.user.id && ctx.user.role !== 'admin') throw forbidden();
+    return a;
+  };
+
+  // ---------------- GitHub ----------------
+  const ghView = (a) => ({ id: a.id, label: a.label, username: a.username, login: a.login, avatarUrl: a.avatarUrl, owner: ownerName(a.ownerId), ownerId: a.ownerId, createdAt: a.createdAt });
+  const gh = (ctx) => {
+    const a = findOwned(store.data.githubAccounts, ctx, ctx.params.id);
+    return githubClient(cfg, svc.unseal(a.tokenEnc));
+  };
+
+  router.get('/api/github/accounts', active, (ctx) => ({ accounts: owned(store.data.githubAccounts, ctx).map(ghView) }));
+
+  router.post('/api/github/accounts', active, async (ctx) => {
+    const { username, token, label } = ctx.body || {};
+    if (!username || !/^[a-zA-Z0-9-]{1,39}$/.test(username)) throw badRequest('Enter a valid GitHub username.');
+    if (!token || typeof token !== 'string' || token.length < 10 || token.length > 300) throw badRequest('Enter a personal access token.');
+    const me = await githubClient(cfg, token.trim()).user();
+    if (me.login && me.login.toLowerCase() !== username.toLowerCase()) throw badRequest(`The token belongs to "${me.login}", not "${username}".`);
+    if (store.data.githubAccounts.some((a) => a.ownerId === ctx.user.id && a.login === me.login)) throw new HttpError(409, `GitHub account "${me.login}" is already connected.`);
+    const acct = {
+      id: newId(),
+      ownerId: ctx.user.id,
+      label: String(label || me.login).slice(0, 60),
+      username,
+      login: me.login,
+      avatarUrl: me.avatar_url || '',
+      tokenEnc: svc.seal(token.trim()),
+      createdAt: new Date().toISOString(),
+    };
+    store.data.githubAccounts.push(acct);
+    store.audit(ctx.user.username, 'github.connected', me.login);
+    return { account: ghView(acct) };
+  });
+
+  router.delete('/api/github/accounts/:id', active, (ctx) => {
+    const a = findOwned(store.data.githubAccounts, ctx, ctx.params.id);
+    const used = store.data.stacks.filter((s) => s.git && s.git.accountId === a.id).map((s) => s.name);
+    if (used.length) throw new HttpError(409, `This account is used by stack(s): ${used.join(', ')}.`);
+    store.data.githubAccounts.splice(store.data.githubAccounts.indexOf(a), 1);
+    store.audit(ctx.user.username, 'github.disconnected', a.login);
+    return { ok: true };
+  });
+
+  router.get('/api/github/accounts/:id/repos', active, async (ctx) => ({ repos: await gh(ctx).repos() }));
+
+  router.get('/api/github/accounts/:id/repos/:owner/:repo/branches', active, async (ctx) => {
+    const name = validateRepoName(`${ctx.params.owner}/${ctx.params.repo}`);
+    return { branches: await gh(ctx).branches(name) };
+  });
+
+  router.get('/api/github/accounts/:id/repos/:owner/:repo/tree', active, async (ctx) => {
+    const name = validateRepoName(`${ctx.params.owner}/${ctx.params.repo}`);
+    const ref = String(ctx.query.ref || 'HEAD');
+    validateBranch(ref);
+    return gh(ctx).tree(name, ref);
+  });
+
+  router.get('/api/github/accounts/:id/repos/:owner/:repo/file', active, async (ctx) => {
+    const name = validateRepoName(`${ctx.params.owner}/${ctx.params.repo}`);
+    const ref = String(ctx.query.ref || 'HEAD');
+    validateBranch(ref);
+    const p = String(ctx.query.path || '');
+    if (!p || p.split('/').includes('..')) throw badRequest('Invalid path.');
+    return gh(ctx).file(name, ref, p);
+  });
+
+  router.post('/api/git/check', active, async (ctx) => {
+    const { url, branch } = ctx.body || {};
+    try {
+      validateGitUrl(url);
+      validateBranch(branch || 'main');
+      return { commit: await remoteHead(cfg, { url, branch: branch || 'main' }) };
+    } catch (err) {
+      throw badRequest(err.message);
+    }
+  });
+
+  // ---------------- Cloudflare ----------------
+  const cfView = (a) => ({ id: a.id, label: a.label, accounts: a.accounts, owner: ownerName(a.ownerId), ownerId: a.ownerId, createdAt: a.createdAt });
+  const cf = (ctx) => {
+    const a = findOwned(store.data.cloudflareAccounts, ctx, ctx.params.id);
+    return { conn: a, api: cloudflareClient(cfg, svc.unseal(a.tokenEnc)) };
+  };
+  const accountParam = (ctx, conn) => {
+    const accountId = validateCfId(String(ctx.query.accountId || (ctx.body || {}).accountId || ''), 'account');
+    if (!conn.accounts.some((x) => x.id === accountId)) throw badRequest('That Cloudflare account is not available on this connection.');
+    return accountId;
+  };
+
+  router.get('/api/cloudflare/accounts', active, (ctx) => ({ connections: owned(store.data.cloudflareAccounts, ctx).map(cfView) }));
+
+  router.post('/api/cloudflare/accounts', active, async (ctx) => {
+    const { token, label, accountId } = ctx.body || {};
+    if (!token || typeof token !== 'string' || token.length < 20 || token.length > 300) throw badRequest('Enter a Cloudflare API token.');
+    const api = cloudflareClient(cfg, token.trim());
+    let accounts = [];
+    try {
+      accounts = await api.accounts();
+    } catch (err) {
+      if (!accountId) throw err;
+    }
+    if (accountId) {
+      validateCfId(accountId, 'account');
+      if (!accounts.some((a) => a.id === accountId)) accounts.push({ id: accountId, name: accountId });
+    }
+    if (!accounts.length) throw badRequest('The token cannot list any Cloudflare account. Add "Account Settings: Read" permission or enter the account ID.');
+    const conn = {
+      id: newId(),
+      ownerId: ctx.user.id,
+      label: String(label || accounts[0].name).slice(0, 60),
+      accounts,
+      tokenEnc: svc.seal(token.trim()),
+      createdAt: new Date().toISOString(),
+    };
+    store.data.cloudflareAccounts.push(conn);
+    store.audit(ctx.user.username, 'cloudflare.connected', conn.label);
+    return { connection: cfView(conn) };
+  });
+
+  router.delete('/api/cloudflare/accounts/:id', active, (ctx) => {
+    const a = findOwned(store.data.cloudflareAccounts, ctx, ctx.params.id);
+    const used = store.data.stacks.filter((s) => s.tunnel && s.tunnel.connectionId === a.id).map((s) => s.name);
+    if (used.length) throw new HttpError(409, `This connection is used by stack(s): ${used.join(', ')}.`);
+    store.data.cloudflareAccounts.splice(store.data.cloudflareAccounts.indexOf(a), 1);
+    store.audit(ctx.user.username, 'cloudflare.disconnected', a.label);
+    return { ok: true };
+  });
+
+  router.get('/api/cloudflare/accounts/:id/zones', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    return { zones: await api.zones(accountParam(ctx, conn)) };
+  });
+
+  router.get('/api/cloudflare/accounts/:id/tunnels', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    return { tunnels: await api.tunnels(accountParam(ctx, conn)) };
+  });
+
+  router.post('/api/cloudflare/accounts/:id/tunnels', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    const name = String((ctx.body || {}).name || '');
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(name)) throw badRequest('Tunnel name may contain letters, digits, ".", "-" and "_".');
+    const t = await api.createTunnel(accountParam(ctx, conn), name);
+    store.audit(ctx.user.username, 'tunnel.created', name);
+    return { tunnel: { id: t.id, name: t.name } };
+  });
+
+  router.delete('/api/cloudflare/accounts/:id/tunnels/:tunnelId', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    const tunnelId = validateCfId(ctx.params.tunnelId, 'tunnel');
+    const used = store.data.stacks.filter((s) => s.tunnel && s.tunnel.tunnelId === tunnelId).map((s) => s.name);
+    const usedByEnv = (store.data.environments || []).filter((e) => e.tunnel && e.tunnel.tunnelId === tunnelId).map((e) => e.name);
+    if (usedByEnv.length) throw new HttpError(409, `Tunnel connects edge environment(s): ${usedByEnv.join(', ')}.`);
+    if (used.length) throw new HttpError(409, `Tunnel is linked to stack(s): ${used.join(', ')}.`);
+    await api.deleteTunnel(accountParam(ctx, conn), tunnelId);
+    store.audit(ctx.user.username, 'tunnel.deleted', tunnelId);
+    return { ok: true };
+  });
+
+  router.get('/api/cloudflare/accounts/:id/tunnels/:tunnelId/routes', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    return { routes: await api.routes(accountParam(ctx, conn), validateCfId(ctx.params.tunnelId, 'tunnel')) };
+  });
+
+  router.put('/api/cloudflare/accounts/:id/tunnels/:tunnelId/routes', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    const accountId = accountParam(ctx, conn);
+    const tunnelId = validateCfId(ctx.params.tunnelId, 'tunnel');
+    const { hostname, service, zoneId } = ctx.body || {};
+    const host = validateHostname(hostname);
+    if (typeof service !== 'string' || !/^(https?|tcp|ssh|rdp|unix|http_status):[^\s'"`]{1,250}$/.test(service)) throw badRequest('Service must look like http://container:port.');
+    await api.upsertRoute(accountId, tunnelId, { hostname: host, service });
+    if (zoneId) await api.ensureDns(validateCfId(zoneId, 'zone'), host, tunnelId);
+    store.audit(ctx.user.username, 'tunnel.route_set', `${host} -> ${service}`);
+    return { routes: await api.routes(accountId, tunnelId) };
+  });
+
+  router.delete('/api/cloudflare/accounts/:id/tunnels/:tunnelId/routes', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    const accountId = accountParam(ctx, conn);
+    const tunnelId = validateCfId(ctx.params.tunnelId, 'tunnel');
+    const host = validateHostname(String(ctx.query.hostname || ''));
+    await api.removeRoute(accountId, tunnelId, host);
+    if (ctx.query.zoneId) await api.removeDns(validateCfId(String(ctx.query.zoneId), 'zone'), host, tunnelId);
+    store.audit(ctx.user.username, 'tunnel.route_removed', host);
+    return { routes: await api.routes(accountId, tunnelId) };
+  });
+
+  /** Runs (or re-creates) a cloudflared connector container on the tunnel network. */
+  router.post('/api/cloudflare/accounts/:id/tunnels/:tunnelId/connector', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    const accountId = accountParam(ctx, conn);
+    const tunnelId = validateCfId(ctx.params.tunnelId, 'tunnel');
+    const tunnelName = String((ctx.body || {}).tunnelName || tunnelId).replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 40);
+    const envId = svc.envs.idFromCtx(ctx, (ctx.body || {}).envId);
+    const docker = svc.envs.docker(envId);
+    const token = await api.tunnelToken(accountId, tunnelId);
+    const network = getSettings(store).tunnelNetwork;
+    const net = await docker.request('GET', `/networks/${encodeURIComponent(network)}`);
+    if (net.status !== 200) {
+      const c = await docker.request('POST', '/networks/create', { body: { Name: network, Driver: 'bridge', Labels: { 'dockelement.managed': 'true' } } });
+      if (c.status >= 300) throw new HttpError(502, dockerErrorMessage(c));
+    }
+    const name = `cloudflared-${tunnelName}`;
+    await docker.request('DELETE', `/containers/${encodeURIComponent(name)}`, { query: { force: 'true' } });
+    const image = 'cloudflare/cloudflared:latest';
+    const body = {
+      Image: image,
+      Cmd: ['tunnel', '--no-autoupdate', 'run'],
+      Env: [`TUNNEL_TOKEN=${token}`],
+      Labels: { 'dockelement.tunnel': tunnelId, 'dockelement.managed': 'true' },
+      HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, NetworkMode: network },
+    };
+    let created = await docker.request('POST', '/containers/create', { query: { name }, body });
+    if (created.status === 404) {
+      const pull = await docker.request('POST', '/images/create', { query: { fromImage: 'cloudflare/cloudflared', tag: 'latest' }, timeout: 10 * 60 * 1000 });
+      if (pull.status >= 300) throw new HttpError(502, dockerErrorMessage(pull));
+      created = await docker.request('POST', '/containers/create', { query: { name }, body });
+    }
+    if (created.status >= 300) throw new HttpError(502, dockerErrorMessage(created));
+    const started = await docker.request('POST', `/containers/${created.data.Id}/start`);
+    if (started.status >= 300) throw new HttpError(502, dockerErrorMessage(started));
+    store.audit(ctx.user.username, 'tunnel.connector_started', `${name} (${tunnelId}) on ${svc.envs.name(envId)}`);
+    return { containerId: created.data.Id, name, envId };
+  });
+}
