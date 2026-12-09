@@ -52,14 +52,19 @@ add('Static analysis', 'Child processes use argument arrays (spawn) only', spawn
 // 3. Deployment configuration
 const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
 const edgeCompose = fs.readFileSync(path.join(root, 'docker-compose.edge.yml'), 'utf8');
+const nasCompose = fs.readFileSync(path.join(root, 'docker-compose.nas.yml'), 'utf8');
 const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
 for (const [label, text] of [['docker-compose.yml', compose], ['docker-compose.edge.yml', edgeCompose]]) {
   add('Deployment', `${label} exposes no host ports`, !/^\s*ports\s*:/m.test(text));
   add('Deployment', `${label}: tunnel_net is an external network`, /tunnel_net:\s*\n\s*external:\s*true/.test(text));
   add('Deployment', `${label}: DockElement image is built locally (pull_policy: build)`, /pull_policy:\s*build/.test(text) && /build:/.test(text));
 }
-add('Deployment', 'No auto-updater services or scripts', !/watchtower|ouroboros|auto-?update/i.test(`${compose}\n${edgeCompose}\n${dockerfile}`.replace(/--no-autoupdate/g, '')));
+add('Deployment', 'No auto-updater services or scripts', !/watchtower|ouroboros|auto-?update/i.test(`${compose}\n${edgeCompose}\n${nasCompose}\n${dockerfile}`.replace(/--no-autoupdate/g, '')));
 add('Deployment', 'Edge agent requires EDGE_KEY', /EDGE_KEY=\$\{EDGE_KEY:\?/.test(edgeCompose));
+add('Deployment', 'docker-compose.nas.yml uses the published GHCR image', /image:\s*ghcr\.io\/panhavad\/dockelement:latest/.test(nasCompose) && !/build:/.test(nasCompose));
+add('Deployment', 'docker-compose.nas.yml: data path identical on host and in container', /- \$\{DATA_PATH:-([^}]+)\}:\$\{DATA_PATH:-\1\}/.test(nasCompose) && /DATA_DIR=\$\{DATA_PATH:-/.test(nasCompose));
+add('Deployment', 'docker-compose.nas.yml: client IP headers not trusted by default (port open on LAN)', /TRUST_PROXY=\$\{TRUST_PROXY:-0\}/.test(nasCompose));
+add('Deployment', 'Healthchecks follow the configured PORT', (dockerfile.match(/HEALTHCHECK[^\n]*\$\{PORT:-80\}/g) || []).length === 2);
 add('Deployment', 'App listens on port 80 inside the container', /PORT=80/.test(dockerfile));
 add('Deployment', 'Production image installs runtime dependencies only', /npm ci --omit=dev/.test(dockerfile));
 

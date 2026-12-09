@@ -1,7 +1,7 @@
 # DockElement security report
 
-- Date: 2026-12-09T15:43:12.040Z
-- Result: **PASS** (19/19 checks passed)
+- Date: 2026-12-09T17:27:20.545Z
+- Result: **PASS** (23/23 checks passed)
 
 | Area | Check | Result | Detail |
 | --- | --- | --- | --- |
@@ -21,9 +21,13 @@
 | Deployment | docker-compose.edge.yml: DockElement image is built locally (pull_policy: build) | PASS |  |
 | Deployment | No auto-updater services or scripts | PASS |  |
 | Deployment | Edge agent requires EDGE_KEY | PASS |  |
+| Deployment | docker-compose.nas.yml uses the published GHCR image | PASS |  |
+| Deployment | docker-compose.nas.yml: data path identical on host and in container | PASS |  |
+| Deployment | docker-compose.nas.yml: client IP headers not trusted by default (port open on LAN) | PASS |  |
+| Deployment | Healthchecks follow the configured PORT | PASS |  |
 | Deployment | App listens on port 80 inside the container | PASS |  |
 | Deployment | Production image installs runtime dependencies only | PASS |  |
-| Security tests | Authentication, authorization, CSRF, rate limiting, 2FA, session, headers, cache, traversal, Docker allow-list, edge request signing | PASS | 55 passed, 0 failed |
+| Security tests | Authentication, authorization, CSRF, rate limiting, 2FA, session, headers, cache, traversal, Docker allow-list, edge request signing | PASS | 57 passed, 0 failed |
 
 ## Built-in protections verified by the tests
 

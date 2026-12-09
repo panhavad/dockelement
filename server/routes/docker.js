@@ -9,16 +9,31 @@ import { LOCAL_ENV } from '../lib/environments.js';
 
 const QUERY_KEYS = new Set(['all', 'size', 'filters', 'force', 'v', 't', 'signal', 'noprune', 'link', 'ps_args', 'digests']);
 
+/**
+ * Own container ID. The hostname only equals the ID with bridge networking, so
+ * the mount table (which lists /var/lib/docker/containers/<id>/...) is used first;
+ * this also works with `network_mode: host`.
+ */
+export function selfContainerIdFrom(mountinfo, hostname) {
+  const m = /\/containers\/([0-9a-f]{64})\//.exec(mountinfo || '');
+  if (m) return m[1];
+  return /^[0-9a-f]{12,64}$/.test(hostname || '') ? hostname : null;
+}
+
 function selfContainerId() {
   try {
-    if (fs.existsSync('/.dockerenv')) return os.hostname();
-  } catch { /* ignore */ }
-  return null;
+    if (!fs.existsSync('/.dockerenv')) return null;
+    const mountinfo = fs.existsSync('/proc/self/mountinfo') ? fs.readFileSync('/proc/self/mountinfo', 'utf8') : '';
+    return selfContainerIdFrom(mountinfo, os.hostname());
+  } catch {
+    return null;
+  }
 }
 
 export function registerDockerRoutes(router, svc) {
   const { store, envs } = svc;
-  const selfId = selfContainerId();
+  const detectedSelfId = selfContainerId();
+  const ownId = () => (svc.cfg.selfContainerId !== undefined ? svc.cfg.selfContainerId : detectedSelfId);
   const jobs = new Map();
 
   function job(kind, fn) {
@@ -43,7 +58,7 @@ export function registerDockerRoutes(router, svc) {
     const base = { envId, envName: envs.name(envId), host: docker.host };
     try {
       const r = await docker.request('GET', '/version', { timeout: 4000 });
-      return { ...base, reachable: r.status === 200, version: r.data && r.data.Version, apiVersion: r.data && r.data.ApiVersion, os: r.data && r.data.Os, selfId: envId === LOCAL_ENV ? selfId : null };
+      return { ...base, reachable: r.status === 200, version: r.data && r.data.Version, apiVersion: r.data && r.data.ApiVersion, os: r.data && r.data.Os, selfId: envId === LOCAL_ENV ? ownId() : null };
     } catch (err) {
       return { ...base, reachable: false, error: err.message };
     }
@@ -150,9 +165,13 @@ export function registerDockerRoutes(router, svc) {
     if (!isAllowed(PUBLIC_RULES, method, apiPath)) throw new HttpError(403, 'This Docker operation is not permitted.');
     const envId = envs.idFromCtx(ctx);
     const docker = envs.docker(envId);
-    if (envId === LOCAL_ENV && selfId && method !== 'GET' && apiPath.startsWith('/containers/')) {
-      const target = apiPath.split('/')[2];
-      if (selfId.startsWith(target) || target.startsWith(selfId)) throw badRequest('DockElement cannot stop or remove its own container.');
+    const selfId = envId === LOCAL_ENV ? ownId() : null;
+    if (selfId && method !== 'GET' && apiPath.startsWith('/containers/')) {
+      const target = decodeURIComponent(apiPath.split('/')[2]);
+      // Resolve names and short IDs to the full ID before comparing.
+      const inspected = await docker.request('GET', `/containers/${encodeURIComponent(target)}/json`, { timeout: 10000 }).catch(() => null);
+      const targetId = inspected && inspected.status === 200 && inspected.data && inspected.data.Id ? inspected.data.Id : target;
+      if (targetId === selfId || selfId.startsWith(targetId)) throw badRequest('DockElement cannot stop or remove its own container.');
     }
     const query = {};
     for (const [k, v] of Object.entries(ctx.query)) if (QUERY_KEYS.has(k)) query[k] = v;

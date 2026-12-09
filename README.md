@@ -61,6 +61,29 @@ docker compose up -d --build
 - Data lives in `/opt/dockelement/data`, mounted at the same path on the host so relative bind mounts inside deployed stacks resolve correctly.
 - No auto-updater service or script is included.
 
+### NAS (UGREEN UGOS Pro and others) - prebuilt image
+
+[`docker-compose.nas.yml`](docker-compose.nas.yml) uses the image published by GitHub Actions instead of building on the NAS:
+
+| Image | Platforms | Tags |
+| --- | --- | --- |
+| `ghcr.io/panhavad/dockelement` | linux/amd64, linux/arm64 | `latest` (main), `sha-<commit>`, `<version>` for `v*` tags |
+| `ghcr.io/panhavad/dockelement-edge` | linux/amd64, linux/arm64 | same |
+
+UGREEN UGOS Pro (DXP series):
+
+1. Open **Docker > Project > Create**, name it `dockelement`, choose a storage path (e.g. `/volume1/docker/dockelement`).
+2. Paste the contents of `docker-compose.nas.yml` and click **Deploy**. UGOS pulls `ghcr.io/panhavad/dockelement:latest`; no login is needed.
+3. Open `http://<nas-ip>:7676` and create the first account (it becomes the administrator).
+
+Notes:
+
+- `network_mode: host` makes the app listen directly on the NAS on `PORT=7676`; Docker ignores the `7676:80` mapping in this mode. If you remove host networking, set `PORT=80` so the mapping applies.
+- Data is stored in `/volume1/docker/dockelement/data`, mounted at the same path inside the container. If your storage pool is not `volume1`, set `DATA_PATH` (Project > environment variables or a `.env` file).
+- Because port 7676 is open on the LAN, `TRUST_PROXY` defaults to `0` (forwarded IP headers are not trusted). To publish DockElement itself, route a Cloudflare Tunnel hostname to `http://<nas-ip>:7676` (or `http://localhost:7676` from a host-network `cloudflared`).
+- Update: in UGOS select the project and pull/redeploy, or run `docker compose -f docker-compose.nas.yml pull && docker compose -f docker-compose.nas.yml up -d`.
+- Stacks you deploy from DockElement still use `tunnel_net` for Cloudflare publishing; DockElement creates the network on first use.
+
 ### Edge agent (additional machines)
 
 1. In DockElement open **Environments > Add edge environment**.
@@ -365,6 +388,10 @@ web/               Preact SPA built with Vite
 scripts/           dev runner, mock CLIs (docker compose, git), test report, security check
 test/              node:test suites
 reports/           saved test and security reports
+.github/workflows/ publish.yml: test, then build and push multi-arch images to ghcr.io
+docker-compose.yml       main app, built locally (tunnel_net, no host ports)
+docker-compose.edge.yml  edge agent, built locally
+docker-compose.nas.yml   main app from ghcr.io for NAS (host network, port 7676)
 docs/screenshots/  UI screenshots
 ```
 
@@ -381,13 +408,13 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-09 15:42 UTC - **67/67 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-09 17:26 UTC - **69/69 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |
 | admin.test.js | 9 | 9 | 0 |
 | auth.test.js | 13 | 13 | 0 |
-| docker.test.js | 7 | 7 | 0 |
+| docker.test.js | 9 | 9 | 0 |
 | edge.test.js | 9 | 9 | 0 |
 | http.test.js | 6 | 6 | 0 |
 | integrations.test.js | 4 | 4 | 0 |

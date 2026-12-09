@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestEnv, adminClient, waitFor } from './helpers.js';
+import { selfContainerIdFrom } from '../server/routes/docker.js';
 
 let env;
 let admin;
@@ -9,6 +10,27 @@ before(async () => {
   admin = await adminClient(env);
 });
 after(() => env.close());
+
+test('own container ID is detected from the mount table, also with network_mode host', () => {
+  const id = 'a'.repeat(64);
+  const mountinfo = `512 480 8:1 /var/lib/docker/containers/${id}/resolv.conf /etc/resolv.conf rw - ext4 /dev/sda1 rw\n`;
+  assert.equal(selfContainerIdFrom(mountinfo, 'DXP4800'), id, 'host network: hostname is the NAS name, mount table wins');
+  assert.equal(selfContainerIdFrom('', '0123456789ab'), '0123456789ab', 'bridge network: hostname is the short ID');
+  assert.equal(selfContainerIdFrom('', 'DXP4800'), null);
+});
+
+test('DockElement refuses to stop or remove its own container, by ID or by name', async () => {
+  const web = (await admin.get('/api/docker/containers/json?all=1')).data.find((c) => c.Names[0] === '/blog-web-1');
+  env.app.cfg.selfContainerId = web.Id;
+  try {
+    assert.equal((await admin.post('/api/docker/containers/blog-web-1/stop')).status, 400);
+    assert.equal((await admin.post(`/api/docker/containers/${web.Id.slice(0, 12)}/restart`)).status, 400);
+    assert.equal((await admin.del('/api/docker/containers/blog-web-1?force=true')).status, 400);
+    assert.equal((await admin.post('/api/docker/containers/blog-db-1/restart')).status, 200, 'other containers are unaffected');
+  } finally {
+    env.app.cfg.selfContainerId = undefined;
+  }
+});
 
 test('engine status and info are available to active users', async () => {
   const s = await admin.get('/api/docker/status');
