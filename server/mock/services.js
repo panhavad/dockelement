@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 
 const hex = (n = 64) => crypto.randomBytes(n / 2).toString('hex');
 const nowSec = () => Math.floor(Date.now() / 1000);
+const IMAGE_PATH_ENV = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
 function jsonServer(routes) {
   return http.createServer(async (req, res) => {
@@ -49,7 +50,7 @@ export function createMockDocker(opts = {}) {
     const [repo, tag = 'latest'] = ref.split(/:(?=[^/]+$)/);
     const tagRef = `${repo}:${tag}`;
     for (const img of state.images.values()) if (img.RepoTags.includes(tagRef)) return img;
-    const img = { Id: `sha256:${hex()}`, RepoTags: [tagRef], RepoDigests: [], Created: nowSec() - 86400 * 3, Size: sizeMb * 1024 * 1024, Containers: 0, Labels: {} };
+    const img = { Id: `sha256:${hex()}`, RepoTags: [tagRef], RepoDigests: [], Created: nowSec() - 86400 * 3, Size: sizeMb * 1024 * 1024, Containers: 0, Labels: {}, Config: { Env: [IMAGE_PATH_ENV], Cmd: ['sh'], Entrypoint: null, Labels: {}, WorkingDir: '', User: '' } };
     state.images.set(img.Id, img);
     return img;
   };
@@ -84,7 +85,7 @@ export function createMockDocker(opts = {}) {
   };
 
   function createContainer({ name, image, env = [], labels = {}, ports = [], networks = [], cmd = [], restart = 'unless-stopped', mounts = [] }) {
-    addImage(image);
+    const img = addImage(image);
     const id = hex();
     const nets = {};
     for (const netName of networks.length ? networks : ['bridge']) {
@@ -97,14 +98,14 @@ export function createMockDocker(opts = {}) {
       Id: id,
       Name: `/${name || id.slice(0, 12)}`,
       Created: new Date().toISOString(),
-      Image: `sha256:${hex()}`,
+      Image: img.Id,
       Path: cmd[0] || '/docker-entrypoint.sh',
       Args: cmd.slice(1),
       State: { Status: 'created', Running: false, Paused: false, Restarting: false, ExitCode: 0, StartedAt: '0001-01-01T00:00:00Z', FinishedAt: '0001-01-01T00:00:00Z' },
-      Config: { Image: image, Env: env, Labels: labels, Cmd: cmd, Hostname: id.slice(0, 12), Tty: false },
+      Config: { Image: image, Env: [...img.Config.Env, ...env], Labels: labels, Cmd: cmd.length ? cmd : img.Config.Cmd, Entrypoint: null, Hostname: id.slice(0, 12), Tty: false, WorkingDir: '', User: '' },
       HostConfig: { RestartPolicy: { Name: restart }, PortBindings: {}, NetworkMode: networks[0] || 'bridge' },
       NetworkSettings: { Networks: nets, Ports: {} },
-      Mounts: mounts,
+      Mounts: mounts.map((m) => ({ RW: true, ...m, Source: m.Source || (m.Type === 'volume' ? `/var/lib/docker/volumes/${m.Name}/_data` : '') })),
       _ports: ports,
     };
     for (const p of ports) c.HostConfig.PortBindings[`${p.PrivatePort}/${p.Type || 'tcp'}`] = p.PublicPort ? [{ HostPort: String(p.PublicPort) }] : null;
@@ -165,11 +166,12 @@ export function createMockDocker(opts = {}) {
     const c = createContainer({
       name: `${project}-${service}-1`,
       image,
-      labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': service, 'com.docker.compose.config-files': `/srv/${project}/docker-compose.yml` },
+      labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': service, 'com.docker.compose.container-number': '1', 'com.docker.compose.project.working_dir': `/srv/${project}`, 'com.docker.compose.project.config_files': `/srv/${project}/docker-compose.yml`, ...(extra.labels || {}) },
       networks: [n.Name, ...(extra.networks || [])],
       ports: extra.ports || [],
       env: extra.env || [],
       mounts: extra.mounts || [],
+      cmd: extra.cmd || [],
     });
     setState(c, extra.state || 'running');
     c.State.StartedAt = new Date(Date.now() - (extra.ageMin || 180) * 60000).toISOString();
@@ -182,8 +184,14 @@ export function createMockDocker(opts = {}) {
     seedCompose('monitoring', 'grafana', 'grafana/grafana:11.2.0', { ports: [{ PrivatePort: 3000, Type: 'tcp' }], networks: ['tunnel_net'], mounts: [{ Type: 'volume', Name: 'grafana-data', Destination: '/var/lib/grafana' }] });
     seedCompose('monitoring', 'prometheus', 'prom/prometheus:v2.54.1', { ports: [{ PrivatePort: 9090, Type: 'tcp' }] });
   } else {
-    seedCompose('blog', 'web', 'nginx:1.27-alpine', { ports: [{ PrivatePort: 80, Type: 'tcp' }], networks: ['tunnel_net'] });
-    seedCompose('blog', 'db', 'postgres:16-alpine', { env: ['POSTGRES_DB=blog'], mounts: [{ Type: 'volume', Name: 'pgdata', Destination: '/var/lib/postgresql/data' }] });
+    seedCompose('blog', 'web', 'nginx:1.27-alpine', {
+      ports: [{ PrivatePort: 80, PublicPort: 8081, Type: 'tcp' }],
+      networks: ['tunnel_net'],
+      env: ['NGINX_HOST=blog.local'],
+      mounts: [{ Type: 'bind', Source: '/srv/blog/html', Destination: '/usr/share/nginx/html', RW: false }],
+      labels: { 'com.docker.compose.depends_on': 'db:service_started:false' },
+    });
+    seedCompose('blog', 'db', 'postgres:16-alpine', { env: ['POSTGRES_DB=blog', 'POSTGRES_PASSWORD=s3cr$t'], mounts: [{ Type: 'volume', Name: 'pgdata', Destination: '/var/lib/postgresql/data' }] });
     seedCompose('cache', 'redis', 'redis:7-alpine', { state: 'exited' });
     const cf = createContainer({ name: 'cloudflared-home', image: 'cloudflare/cloudflared:latest', labels: { 'dockelement.managed': 'true' }, networks: ['tunnel_net'], cmd: ['cloudflared', 'tunnel', '--no-autoupdate', 'run'] });
     setState(cf, 'running');
@@ -285,6 +293,11 @@ export function createMockDocker(opts = {}) {
       const used = new Map();
       for (const c of state.containers.values()) used.set(c.Config.Image, (used.get(c.Config.Image) || 0) + 1);
       send(200, [...state.images.values()].map((i) => ({ ...i, Containers: i.RepoTags.reduce((a, t) => a + (used.get(t) || used.get(t.replace(/:latest$/, '')) || 0), 0) })));
+    }],
+    ['GET', /^\/images\/(.+)\/json$/, ({ m, send }) => {
+      const key = decodeURIComponent(m[1]);
+      const img = [...state.images.values()].find((i) => i.Id === key || i.RepoTags.includes(key) || i.RepoTags.includes(`$\{key}:latest`));
+      return img ? send(200, img) : send(404, { message: `No such image: ${key}` });
     }],
     ['POST', /^\/images\/create$/, ({ send, q }) => {
       if (/doesnotexist/.test(q.fromImage)) return send(404, { message: `pull access denied for ${q.fromImage}, repository does not exist` });
@@ -388,7 +401,7 @@ export function createMockDocker(opts = {}) {
             env,
             ports,
             networks: nets,
-            labels: { ...(s.labels || {}), 'com.docker.compose.project': project, 'com.docker.compose.service': svcName, 'com.docker.compose.config-files': body.configFiles || '' },
+            labels: { ...(s.labels || {}), 'com.docker.compose.project': project, 'com.docker.compose.service': svcName, 'com.docker.compose.container-number': '1', 'com.docker.compose.project.config_files': body.configFiles || '' },
           });
           setState(c, 'running');
           out.push(` Container ${name}  Started`);

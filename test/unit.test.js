@@ -8,6 +8,7 @@ import { buildTunnelOverride, parseCompose, safeRelativePath, serviceContainerNa
 import { validateGitUrl, validateBranch } from '../server/lib/git.js';
 import { validateHostname } from '../server/lib/cloudflare.js';
 import { splitImage } from '../server/routes/docker.js';
+import { composeFromInspect } from '../server/lib/compose-import.js';
 import crypto from 'node:crypto';
 
 test('passwords are salted scrypt hashes that verify correctly', () => {
@@ -113,4 +114,26 @@ test('image references are split into name and tag', () => {
   assert.deepEqual(splitImage('nginx:1.27'), ['nginx', '1.27']);
   assert.deepEqual(splitImage('registry:5000/org/app:2'), ['registry:5000/org/app', '2']);
   assert.deepEqual(splitImage('ghcr.io/org/app@sha256:abc'), ['ghcr.io/org/app', 'sha256:abc']);
+});
+
+test('compose rebuilt from inspect data keeps host networking, shared network namespaces and health dependencies', () => {
+  const lbl = (svc, extra = {}) => ({ 'com.docker.compose.project': 'media', 'com.docker.compose.service': svc, ...extra });
+  const vpnId = 'c'.repeat(64);
+  const { compose } = composeFromInspect('media', [
+    {
+      Id: 'a'.repeat(64), Name: '/media-app-1', Image: 'sha256:a',
+      Config: { Image: 'app:1', Env: ['PATH=/bin', 'TZ=UTC'], Labels: lbl('app'), Cmd: ['/init'] },
+      HostConfig: { NetworkMode: 'host', PortBindings: { '80/tcp': [{ HostPort: '7676' }] } },
+      NetworkSettings: { Networks: { host: {} } },
+      Mounts: [{ Type: 'volume', Name: 'b'.repeat(64), Destination: '/cache' }, { Type: 'volume', Name: 'media_meta', Destination: '/meta' }],
+    },
+    { Id: vpnId, Name: '/media-vpn-1', Image: 'sha256:v', Config: { Image: 'vpn', Labels: lbl('vpn') }, HostConfig: { NetworkMode: 'media_default' }, NetworkSettings: { Networks: { media_default: {} } }, Mounts: [] },
+    { Id: 'd'.repeat(64), Name: '/media-dl-1', Image: 'sha256:d', Config: { Image: 'dl', Labels: lbl('dl', { 'com.docker.compose.depends_on': 'vpn:service_healthy:false' }) }, HostConfig: { NetworkMode: `container:${vpnId}` }, NetworkSettings: { Networks: {} }, Mounts: [] },
+  ], { 'sha256:a': { Config: { Env: ['PATH=/bin'], Cmd: ['/init'], Volumes: { '/cache': {} } } } });
+  const doc = parseCompose(compose);
+  assert.deepEqual(doc.services.app, { image: 'app:1', environment: { TZ: 'UTC' }, network_mode: 'host', volumes: ['meta:/meta'] }, 'ports are ignored with host networking; image defaults and anonymous image volumes are dropped');
+  assert.deepEqual(doc.volumes, { meta: {} }, 'project volumes map back to their compose name');
+  assert.equal(doc.services.dl.network_mode, 'service:vpn');
+  assert.deepEqual(doc.services.dl.depends_on, { vpn: { condition: 'service_healthy' } });
+  assert.equal(doc.services.vpn.networks, undefined, 'default project network is implicit');
 });

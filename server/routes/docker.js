@@ -34,6 +34,7 @@ export function registerDockerRoutes(router, svc) {
   const { store, envs } = svc;
   const detectedSelfId = selfContainerId();
   const ownId = () => (svc.cfg.selfContainerId !== undefined ? svc.cfg.selfContainerId : detectedSelfId);
+  svc.selfContainerId = ownId;
   const jobs = new Map();
 
   function job(kind, fn) {

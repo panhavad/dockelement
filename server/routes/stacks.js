@@ -5,6 +5,9 @@ import { STACK_NAME_RE, parseCompose, safeRelativePath, stackUrl } from '../lib/
 import { validateGitUrl, validateBranch } from '../lib/git.js';
 import { validateRepoName } from '../lib/github.js';
 import { validateHostname, validateCfId } from '../lib/cloudflare.js';
+import { dockerErrorMessage } from '../lib/docker.js';
+import { LOCAL_ENV } from '../lib/environments.js';
+import { composeFromInspect, composeProjectOf, isOneOff, projectSourceInfo } from '../lib/compose-import.js';
 
 export function registerStackRoutes(router, svc) {
   const { store, stacks } = svc;
@@ -38,6 +41,7 @@ export function registerStackRoutes(router, svc) {
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     lastDeployAt: s.lastDeployAt || null,
+    importedAt: s.importedAt || null,
     git: s.git || null,
     polling: s.polling || { enabled: false, intervalSec: 300 },
     tunnel: s.tunnel || null,
@@ -144,6 +148,83 @@ export function registerStackRoutes(router, svc) {
 
   router.get('/api/stacks', active, (ctx) => ({ stacks: store.data.stacks.map((s) => view(s, ctx, false)) }));
 
+  // ---- compose projects deployed outside DockElement (adopt / migrate) ----
+  async function dockerJson(docker, apiPath, query) {
+    const r = await docker.request('GET', apiPath, { query });
+    if (r.status !== 200) throw new HttpError(r.status === 404 ? 404 : 502, dockerErrorMessage(r));
+    return r.data;
+  }
+
+  async function discover(ctx) {
+    const envId = svc.envs.idFromCtx(ctx);
+    const docker = svc.envs.docker(envId);
+    const list = await dockerJson(docker, '/containers/json', { all: 1 });
+    const managed = new Set(store.data.stacks.filter((s) => (s.envId || LOCAL_ENV) === envId).map((s) => s.name));
+    const selfId = envId === LOCAL_ENV && svc.selfContainerId ? svc.selfContainerId() : null;
+    const projects = new Map();
+    for (const c of list) {
+      const name = composeProjectOf(c.Labels);
+      if (!name || managed.has(name) || isOneOff(c.Labels)) continue;
+      const p = projects.get(name) || { name, total: 0, running: 0, services: new Set(), containers: [], containsSelf: false };
+      p.total++;
+      if (c.State === 'running') p.running++;
+      p.services.add((c.Labels || {})['com.docker.compose.service'] || '');
+      p.containers.push(c);
+      if (selfId && (c.Id === selfId || c.Id.startsWith(selfId) || selfId.startsWith(c.Id))) p.containsSelf = true;
+      projects.set(name, p);
+    }
+    return { envId, docker, projects };
+  }
+
+  const importBlocker = (p) => {
+    if (p.containsSelf) return 'This project runs DockElement itself; manage it from the host (e.g. the NAS Docker app).';
+    if (!STACK_NAME_RE.test(p.name)) return 'The project name is not a valid DockElement stack name.';
+    return '';
+  };
+
+  router.get('/api/stacks/discovered', active, async (ctx) => {
+    const { projects } = await discover(ctx);
+    return {
+      projects: [...projects.values()]
+        .map((p) => ({ name: p.name, total: p.total, running: p.running, services: [...p.services].filter(Boolean).sort(), ...projectSourceInfo(p.containers), importable: !importBlocker(p), reason: importBlocker(p) }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  });
+
+  router.get('/api/stacks/discovered/:project', active, async (ctx) => {
+    const { docker, projects } = await discover(ctx);
+    const p = projects.get(ctx.params.project);
+    if (!p) throw notFound('No unmanaged compose project with that name in this environment.');
+    const inspects = await Promise.all(p.containers.map((c) => dockerJson(docker, `/containers/${encodeURIComponent(c.Id)}/json`)));
+    const images = {};
+    for (const id of new Set(inspects.map((c) => c.Image).filter(Boolean))) {
+      images[id] = await dockerJson(docker, `/images/${encodeURIComponent(id)}/json`).catch(() => ({}));
+    }
+    const result = composeFromInspect(p.name, inspects, images);
+    return { name: p.name, ...result, ...projectSourceInfo(inspects), importable: !importBlocker(p), reason: importBlocker(p) };
+  });
+
+  router.post('/api/stacks/import', active, async (ctx) => {
+    const b = ctx.body || {};
+    const { envId, projects } = await discover(ctx);
+    const p = projects.get(String(b.project || ''));
+    if (!p) throw notFound('No unmanaged compose project with that name in this environment.');
+    const blocker = importBlocker(p);
+    if (blocker) throw badRequest(blocker);
+    const now = new Date().toISOString();
+    const stack = { id: newId(), status: 'deployed', log: [], createdBy: ctx.user.username, createdAt: now, polling: { enabled: false, intervalSec: 300 }, importedAt: now };
+    if (envId !== LOCAL_ENV) stack.envId = envId;
+    applyInput(stack, { name: p.name, source: 'editor', compose: b.compose, env: b.env }, ctx.user, true);
+    delete stack.pendingUnpublish;
+    stacks.log(stack, `Imported running compose project "${p.name}" (${p.running}/${p.total} containers running) by ${ctx.user.username}. Containers were left untouched.`);
+    store.data.stacks.push(stack);
+    store.audit(ctx.user.username, 'stack.imported', `${stack.name}${envId !== LOCAL_ENV ? ` [${svc.envs.name(envId)}]` : ''}`);
+    if (b.redeploy) stacks.deploy(stack, { pull: false, reason: 'import', actor: ctx.user.username });
+    else store.save();
+    ctx.status = 201;
+    return { stack: view(stack, ctx) };
+  });
+
   router.get('/api/stacks/:id', active, (ctx) => ({ stack: view(find(ctx.params.id), ctx) }));
 
   router.post('/api/stacks', active, (ctx) => {
@@ -186,6 +267,13 @@ export function registerStackRoutes(router, svc) {
       throw badRequest(err.message);
     });
     return { remoteCommit: sha, deployedCommit: stack.git.commit || null, updateAvailable: sha !== stack.git.commit };
+  });
+
+  router.post('/api/stacks/:id/release', active, (ctx) => {
+    const stack = find(ctx.params.id);
+    if (stacks.busy.has(stack.id)) throw new HttpError(409, 'The stack is busy. Wait for the current operation to finish.');
+    stacks.release(stack, { actor: ctx.user.username });
+    return { ok: true };
   });
 
   router.post('/api/stacks/:id/:action', active, async (ctx) => {

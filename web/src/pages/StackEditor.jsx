@@ -391,7 +391,7 @@ export function StackEditor({ id }) {
                 {health.text}
               </Badge>
               <span class="small muted">
-                {stack.lastDeployAt ? `Deployed ${timeAgo(stack.lastDeployAt)}` : 'Never deployed'}
+                {stack.lastDeployAt ? `Deployed ${timeAgo(stack.lastDeployAt)}` : stack.importedAt ? `Imported ${timeAgo(stack.importedAt)}` : 'Never deployed'}
                 {stack.git && stack.git.commit ? ` · commit ${stack.git.commit.slice(0, 7)}` : ''}
               </span>
               {stack.url && (

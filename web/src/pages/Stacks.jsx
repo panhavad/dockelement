@@ -1,11 +1,86 @@
-import { useMemo, useState } from 'preact/hooks';
-import { Layers, CirclePlus, Rocket, Square, Play, Trash2, Globe, RefreshCw, Pencil, Timer, Boxes } from 'lucide-preact';
+import { useEffect, useState } from 'preact/hooks';
+import { Layers, CirclePlus, Rocket, Square, Play, Trash2, Globe, RefreshCw, Pencil, Timer, Boxes, Import, Unlink, FileCode, TriangleAlert, Lock } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, useApp, currentEnv } from '../state.js';
+import { useApi, useAction, useApp, currentEnv, toast } from '../state.js';
 import { Link, navigate } from '../router.jsx';
-import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, GitHubIcon, confirmDialog } from '../components/ui.jsx';
+import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, GitHubIcon, Modal, Alert, Spinner, confirmDialog } from '../components/ui.jsx';
+import { CodeEditor } from '../components/CodeEditor.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { timeAgo } from '../util.js';
+
+function ImportStackModal({ project, onClose, onDone }) {
+  const [preview, setPreview] = useState(null);
+  const [error, setError] = useState('');
+  const [compose, setCompose] = useState('');
+  const [redeploy, setRedeploy] = useState(false);
+  const [busy, run] = useAction();
+
+  useEffect(() => {
+    api
+      .get(`/api/stacks/discovered/${encodeURIComponent(project.name)}`)
+      .then((p) => {
+        setPreview(p);
+        setCompose(p.compose);
+      })
+      .catch((err) => setError(err.message));
+  }, [project.name]);
+
+  const submit = () =>
+    run('import', async () => {
+      const { stack } = await api.post('/api/stacks/import', { project: project.name, compose, redeploy });
+      window.dispatchEvent(new CustomEvent('de-stacks-changed'));
+      toast.success(redeploy ? `${project.name} imported, redeploying from the new definition` : `${project.name} is now managed by DockElement`);
+      onDone(stack);
+    });
+
+  return (
+    <Modal
+      title={`Import ${project.name}`}
+      icon={Import}
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <label class="row small" style={{ cursor: 'pointer', marginRight: 'auto' }} title="Off: the running containers are adopted as they are. On: they are recreated from the file below.">
+            <input type="checkbox" checked={redeploy} onChange={(e) => setRedeploy(e.currentTarget.checked)} />
+            Redeploy now from this file (recreates the containers)
+          </label>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" icon={Import} loading={busy === 'import'} disabled={!preview || !compose.trim()} onClick={submit}>
+            Import stack
+          </Button>
+        </>
+      }
+    >
+      {error && <Alert type="danger">{error}</Alert>}
+      {!preview && !error && (
+        <div class="row text-2" style={{ gap: 8 }}>
+          <Spinner /> Reading the containers of {project.name}...
+        </div>
+      )}
+      {preview && (
+        <>
+          <Alert type="info">
+            DockElement takes over the compose project <b>{project.name}</b> ({project.running}/{project.total} running) under the same name. The containers keep running; afterwards you can start, stop,
+            redeploy, edit, link a Git source or publish through a tunnel like any other stack. Volumes and bind-mounted data are reused.
+          </Alert>
+          {(preview.configFiles || preview.workingDir) && (
+            <div class="small text-2" style={{ display: 'flex', gap: 6, alignItems: 'flex-start', margin: '8px 0' }}>
+              <FileCode size={14} style={{ flex: 'none', marginTop: 2 }} />
+              <span>
+                Originally deployed from <span class="mono">{preview.configFiles || preview.workingDir}</span>. The definition below was rebuilt from the running containers; review it before redeploying.
+              </span>
+            </div>
+          )}
+          {preview.warnings.map((w) => (
+            <Alert key={w} type="warning" icon={TriangleAlert}>{w}</Alert>
+          ))}
+          <CodeEditor value={compose} onInput={setCompose} minHeight={320} />
+        </>
+      )}
+    </Modal>
+  );
+}
 
 export function stackHealth(stack, containers) {
   const own = containers.filter((c) => c.Labels && c.Labels['com.docker.compose.project'] === stack.name);
@@ -23,28 +98,36 @@ export function StacksList() {
   const env = currentEnv(app);
   const stacks = useApi('/api/stacks', { interval: 5000 });
   const containers = useApi('/api/docker/containers/json?all=1', { interval: 8000 });
+  const discovered = useApi('/api/stacks/discovered', { interval: 15000 });
   const [q, setQ] = useState('');
+  const [importing, setImporting] = useState(null);
   const [busy, run] = useAction();
   useRefresh(() => {
     stacks.reload(true);
     containers.reload(true);
+    discovered.reload(true);
   });
   const cs = containers.data || [];
   const envStacks = ((stacks.data && stacks.data.stacks) || []).filter((s) => (s.envId || 'local') === env.id);
   const list = envStacks.filter((s) => !q || s.name.includes(q.toLowerCase()) || (s.git && (s.git.repo || s.git.url || '').toLowerCase().includes(q.toLowerCase())));
   const managed = new Set(envStacks.map((s) => s.name));
-  const external = useMemo(() => {
-    const map = new Map();
-    for (const c of cs) {
-      const p = c.Labels && c.Labels['com.docker.compose.project'];
-      if (!p || managed.has(p)) continue;
-      const e = map.get(p) || { name: p, total: 0, running: 0 };
-      e.total++;
-      if (c.State === 'running') e.running++;
-      map.set(p, e);
-    }
-    return [...map.values()];
-  }, [cs, stacks.data]);
+  const external = ((discovered.data && discovered.data.projects) || []).filter((p) => !managed.has(p.name));
+
+  const release = async (s) => {
+    const ok = await confirmDialog({
+      title: `Stop managing ${s.name}?`,
+      message: 'DockElement forgets this stack but leaves its containers, volumes, files and tunnel routes untouched. It appears again under unmanaged compose projects, where you can import it later.',
+      confirmText: 'Stop managing',
+      confirmIcon: Unlink,
+    });
+    if (!ok) return;
+    await run(`${s.id}:release`, async () => {
+      await api.post(`/api/stacks/${s.id}/release`);
+      stacks.reload(true);
+      discovered.reload(true);
+      window.dispatchEvent(new CustomEvent('de-stacks-changed'));
+    }, `${s.name} is no longer managed by DockElement`);
+  };
 
   const act = (s, action) =>
     run(`${s.id}:${action}`, async () => {
@@ -61,6 +144,7 @@ export function StacksList() {
     await run(`${s.id}:delete`, async () => {
       await api.del(`/api/stacks/${s.id}${ok.checked ? '?volumes=1' : ''}`);
       stacks.reload(true);
+      discovered.reload(true);
       window.dispatchEvent(new CustomEvent('de-stacks-changed'));
     }, `Stack ${s.name} deleted`);
   };
@@ -72,7 +156,7 @@ export function StacksList() {
       render: (s) => (
         <span class="name-cell">
           <Link href={`/app/stacks/${s.id}`}>{s.name}</Link>
-          <small>Created by {s.createdBy}</small>
+          <small>{s.importedAt ? 'Imported' : 'Created'} by {s.createdBy}</small>
         </span>
       ),
     },
@@ -139,6 +223,7 @@ export function StacksList() {
               <IconButton size="sm" variant="success" icon={Play} title="Start" loading={busy === `${s.id}:start`} disabled={s.busy || !h.total} onClick={() => act(s, 'start')} />
             )}
             <IconButton size="sm" icon={Pencil} title="Edit" onClick={() => navigate(`/app/stacks/${s.id}`)} />
+            <IconButton size="sm" icon={Unlink} title="Stop managing (keep containers running)" loading={busy === `${s.id}:release`} disabled={s.busy} onClick={() => release(s)} />
             <IconButton size="sm" variant="danger" icon={Trash2} title="Delete" loading={busy === `${s.id}:delete`} disabled={s.busy} onClick={() => remove(s)} />
           </span>
         );
@@ -179,27 +264,53 @@ export function StacksList() {
         />
       </Card>
       {external.length > 0 && (
-        <Card title="Unmanaged compose projects" icon={Boxes} hint="Detected on the engine but not created by DockElement" bodyClass="">
+        <Card title="Unmanaged compose projects" icon={Boxes} hint="Found on the engine - import to manage here" bodyClass="">
           <table class="table">
             <tbody>
               {external.map((e) => (
                 <tr key={e.name}>
-                  <td class="name-cell">{e.name}</td>
+                  <td class="name-cell">
+                    {e.name}
+                    <small>{e.services.join(', ') || '-'}{e.configFiles ? ` - ${e.configFiles}` : ''}</small>
+                  </td>
                   <td>
                     <Badge color={e.running === e.total ? 'green' : e.running ? 'amber' : 'red'}>
                       {e.running}/{e.total} running
                     </Badge>
                   </td>
                   <td class="actions">
-                    <Link href={`/app/containers?stack=${encodeURIComponent(e.name)}`} class="btn btn-sm btn-plain">
-                      View containers
-                    </Link>
+                    <span class="row" style={{ gap: 6, flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
+                      <Link href={`/app/containers?stack=${encodeURIComponent(e.name)}`} class="btn btn-sm btn-plain">
+                        View containers
+                      </Link>
+                      {e.importable ? (
+                        <Button size="sm" variant="primary" icon={Import} onClick={() => setImporting(e)}>
+                          Import
+                        </Button>
+                      ) : (
+                        <span class="row small muted" style={{ gap: 4 }} title={e.reason}>
+                          <Lock size={13} /> Not importable
+                        </span>
+                      )}
+                    </span>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </Card>
+      )}
+      {importing && (
+        <ImportStackModal
+          project={importing}
+          onClose={() => setImporting(null)}
+          onDone={(stack) => {
+            setImporting(null);
+            stacks.reload(true);
+            discovered.reload(true);
+            navigate(`/app/stacks/${stack.id}`);
+          }}
+        />
       )}
     </div>
   );

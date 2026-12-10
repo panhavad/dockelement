@@ -1,17 +1,17 @@
 # DockElement security report
 
-- Date: 2026-12-10T00:51:29.552Z
+- Date: 2026-12-10T01:10:12.297Z
 - Result: **PASS** (24/24 checks passed)
 
 | Area | Check | Result | Detail |
 | --- | --- | --- | --- |
 | Dependencies | npm audit - production dependencies | PASS | critical 0, high 0, moderate 0, low 0 |
 | Dependencies | npm audit - all dependencies (incl. build tools) | PASS | critical 0, high 0, moderate 0, low 0 |
-| Static analysis | No eval / new Function | PASS | 51 files scanned |
-| Static analysis | No shell execution (exec/execSync/shell:true) | PASS | 51 files scanned |
-| Static analysis | No raw HTML injection in the UI | PASS | 51 files scanned |
-| Static analysis | No hard-coded credentials | PASS | 51 files scanned |
-| Static analysis | No disabled TLS verification | PASS | 51 files scanned |
+| Static analysis | No eval / new Function | PASS | 52 files scanned |
+| Static analysis | No shell execution (exec/execSync/shell:true) | PASS | 52 files scanned |
+| Static analysis | No raw HTML injection in the UI | PASS | 52 files scanned |
+| Static analysis | No hard-coded credentials | PASS | 52 files scanned |
+| Static analysis | No disabled TLS verification | PASS | 52 files scanned |
 | Static analysis | Child processes use argument arrays (spawn) only | PASS | server\lib\proc.js |
 | Deployment | docker-compose.yml exposes no host ports | PASS |  |
 | Deployment | docker-compose.yml: tunnel_net is an external network | PASS |  |
@@ -28,7 +28,7 @@
 | Deployment | Healthchecks follow the configured PORT | PASS |  |
 | Deployment | App listens on port 80 inside the container | PASS |  |
 | Deployment | Production image installs runtime dependencies only | PASS |  |
-| Security tests | Authentication, authorization, CSRF, rate limiting, 2FA, session, headers, cache, traversal, Docker allow-list, edge request signing | PASS | 57 passed, 0 failed |
+| Security tests | Authentication, authorization, CSRF, rate limiting, 2FA, session, headers, cache, traversal, Docker allow-list, edge request signing | PASS | 58 passed, 0 failed |
 
 ## Built-in protections verified by the tests
 

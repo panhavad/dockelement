@@ -9,6 +9,7 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | Area | What you get |
 | --- | --- |
 | Stacks | Docker Compose stacks from a web editor (with live YAML validation) or a Git repository. Deploy, redeploy, pull and redeploy, stop, start, restart, delete (optionally with volumes). Encrypted environment variables. Live deployment log. |
+| Import / migrate | **Compose projects that DockElement did not create** (CLI, NAS Docker apps, Portainer, ...) are listed under *Unmanaged compose projects* on every environment. **Import** rebuilds the compose file from the running containers (image, ports, env, bind mounts, volumes, networks, restart, devices, healthcheck, labels, ...), lets you review it, and adopts the project under the same name without touching the containers - or redeploys from the rebuilt file. **Stop managing** hands a stack back without stopping anything. |
 | Sources | Connect **multiple GitHub accounts** with username and personal access token. Browse repositories, branches and files, then deploy a compose file with one click. Public HTTPS Git URLs work without an account. |
 | Polling mode | Per stack: check the branch every 1 minute to 6 hours and redeploy automatically on a new commit. Optional webhook URL for push-based redeploys. |
 | Cloudflare Tunnels | Connect Cloudflare with an API token, list, create and delete tunnels, run a `cloudflared` connector container, and manage public hostnames. **On a stack you pick the tunnel, service, port and hostname.** On deploy DockElement attaches the service to `tunnel_net`, writes the ingress rule and creates the proxied DNS record, so the site is live as soon as the deploy finishes. |
@@ -35,6 +36,7 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | ![Environments](docs/screenshots/environments.png) Environments: local + edge agents | ![Switcher](docs/screenshots/env-switcher.png) Environment switcher |
 | ![Edge setup](docs/screenshots/edge-setup-cloudflare.png) One-click Cloudflare setup for an agent | ![Connected](docs/screenshots/edge-connected.png) Setup wizard detects the agent |
 | ![Edge containers](docs/screenshots/edge-containers.png) Containers on the edge host | ![Edge stack](docs/screenshots/edge-stack-deployed.png) Git stack deployed and published on the edge host |
+| ![Import list](docs/screenshots/stacks-import-list.png) Imported stack and unmanaged compose projects | ![Import dialog](docs/screenshots/stacks-import-dialog.png) Import: compose rebuilt from the running containers |
 
 ## Quick start (local development, no Docker needed)
 
@@ -304,6 +306,28 @@ sequenceDiagram
   S-->>U: status deployed, commit, public URL
 ```
 
+### Importing existing compose projects (adopt / migrate)
+
+```mermaid
+sequenceDiagram
+  participant U as Browser
+  participant S as DockElement server
+  participant D as Docker Engine (local or via edge agent)
+  U->>S: GET /api/stacks/discovered
+  S->>D: GET /containers/json?all=1
+  S-->>U: compose projects without a DockElement stack (own project marked not importable)
+  U->>S: GET /api/stacks/discovered/:project
+  S->>D: GET /containers/:id/json + /images/:id/json
+  S->>S: rebuild compose: drop image defaults, absolute bind paths, existing volumes/networks reused, $ escaped
+  S-->>U: compose preview (editable)
+  U->>S: POST /api/stacks/import { project, compose, redeploy }
+  S->>S: create editor stack with the same project name (status deployed, containers untouched)
+  opt redeploy checked
+    S->>D: docker compose -p project up -d (recreates containers from the file)
+  end
+  Note over U,S: Start/stop/restart/redeploy/Git/tunnel now work on the adopted project.<br/>POST /api/stacks/:id/release forgets the stack and keeps everything running.
+```
+
 ### Polling mode and webhooks
 
 ```mermaid
@@ -380,7 +404,8 @@ server/            Node.js API (no framework)
   app.js           HTTP server, routing, CSRF, error handling, static files
   edge-app.js      edge agent (signed API, Docker allow-list proxy, stack jobs); entry: edge.js
   lib/             store, security (scrypt, TOTP, AES-GCM, rate limit), docker, docker-rules, git, github, cloudflare,
-                   stacks (orchestration), stack-runner (compose execution shared with agents), environments, edge (signing + client), poller
+                   stacks (orchestration), stack-runner (compose execution shared with agents), compose-import (rebuild compose from
+                   running containers), environments, edge (signing + client), poller
   routes/          auth, admin, docker, stacks, sources (GitHub + Cloudflare), environments
   mock/            mock Docker Engine, GitHub and Cloudflare APIs for dev and tests
 web/               Preact SPA built with Vite
@@ -409,7 +434,7 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-10 00:50 UTC - **69/69 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-10 01:09 UTC - **71/71 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |
@@ -419,8 +444,8 @@ Last run: 2026-12-10 00:50 UTC - **69/69 passed** (0 failed) on Node.js v26.13.0
 | edge.test.js | 9 | 9 | 0 |
 | http.test.js | 6 | 6 | 0 |
 | integrations.test.js | 4 | 4 | 0 |
-| stacks.test.js | 8 | 8 | 0 |
-| unit.test.js | 11 | 11 | 0 |
+| stacks.test.js | 9 | 9 | 0 |
+| unit.test.js | 12 | 12 | 0 |
 <!-- TEST-SUMMARY:END -->
 
 ## Security notes

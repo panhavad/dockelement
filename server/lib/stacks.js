@@ -221,6 +221,17 @@ export class StackService {
     }
   }
 
+  /**
+   * Stops managing a stack without touching its containers, volumes, tunnel routes
+   * or files (relative bind mounts may still live in the stack folder).
+   */
+  release(stack, { actor } = {}) {
+    const idx = this.stacks.indexOf(stack);
+    if (idx >= 0) this.stacks.splice(idx, 1);
+    this.svc.store.audit(actor, 'stack.released', stack.name);
+    this.svc.store.save();
+  }
+
   composeText(stack) {
     if (stack.source !== 'git') return stack.compose || '';
     if (stackEnvId(stack) !== 'local') return stack.composeCache || '';

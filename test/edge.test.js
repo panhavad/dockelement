@@ -129,6 +129,11 @@ test('Docker resources are managed on the environment selected by the client', a
   assert.match((await edge.get(`/api/docker/containers/${grafana.Id}/logs?tail=20`)).data.logs, /GET \/health/);
   assert.ok((await edge.get(`/api/docker/containers/${grafana.Id}/stats`)).data.memory_stats);
 
+  const found = (await edge.get('/api/stacks/discovered')).data.projects.map((p) => p.name);
+  assert.ok(found.includes('monitoring') && !found.includes('blog'), 'unmanaged projects are discovered per environment');
+  const preview = (await edge.get('/api/stacks/discovered/monitoring')).data;
+  assert.deepEqual(preview.services, ['grafana', 'prometheus'], 'compose is rebuilt through the edge agent');
+
   const pull = await edge.post('/api/docker/images/pull', { image: 'alpine:3.20' });
   await waitFor(async () => (await admin.get(`/api/jobs/${pull.data.jobId}`)).data.status === 'done');
   assert.ok((await edge.get('/api/docker/images/json')).data.some((i) => i.RepoTags.includes('alpine:3.20')));
