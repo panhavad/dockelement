@@ -62,8 +62,13 @@ for (const [label, text] of [['docker-compose.yml', compose], ['docker-compose.e
 add('Deployment', 'No auto-updater services or scripts', !/watchtower|ouroboros|auto-?update/i.test(`${compose}\n${edgeCompose}\n${nasCompose}\n${dockerfile}`.replace(/--no-autoupdate/g, '')));
 add('Deployment', 'Edge agent requires EDGE_KEY', /EDGE_KEY=\$\{EDGE_KEY:\?/.test(edgeCompose));
 add('Deployment', 'docker-compose.nas.yml uses the published GHCR image', /image:\s*ghcr\.io\/panhavad\/dockelement:latest/.test(nasCompose) && !/build:/.test(nasCompose));
-add('Deployment', 'docker-compose.nas.yml: data path identical on host and in container', /- \$\{DATA_PATH:-([^}]+)\}:\$\{DATA_PATH:-\1\}/.test(nasCompose) && /DATA_DIR=\$\{DATA_PATH:-/.test(nasCompose));
-add('Deployment', 'docker-compose.nas.yml: client IP headers not trusted by default (port open on LAN)', /TRUST_PROXY=\$\{TRUST_PROXY:-0\}/.test(nasCompose));
+{
+  const dataDir = (nasCompose.match(/^\s*- DATA_DIR=(\/\S+)\s*$/m) || [])[1];
+  const escaped = dataDir && dataDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  add('Deployment', 'docker-compose.nas.yml: data path identical on host and in container', !!dataDir && new RegExp(`^\\s*- ${escaped}:${escaped}\\s*$`, 'm').test(nasCompose));
+}
+add('Deployment', 'docker-compose.nas.yml: client IP headers not trusted by default (port open on LAN)', /^\s*- TRUST_PROXY=0\s*$/m.test(nasCompose));
+add('Deployment', 'docker-compose.nas.yml: no ${VAR} substitution (UGOS project editor compatible)', !/\$\{/.test(nasCompose.replace(/^\s*#.*$/gm, '')));
 add('Deployment', 'Healthchecks follow the configured PORT', (dockerfile.match(/HEALTHCHECK[^\n]*\$\{PORT:-80\}/g) || []).length === 2);
 add('Deployment', 'App listens on port 80 inside the container', /PORT=80/.test(dockerfile));
 add('Deployment', 'Production image installs runtime dependencies only', /npm ci --omit=dev/.test(dockerfile));

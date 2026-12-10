@@ -3,12 +3,17 @@
 # Uses the published image instead of building on the NAS:
 #   ghcr.io/panhavad/dockelement:latest   (linux/amd64 + linux/arm64)
 #
-# UGREEN UGOS Pro: Docker > Project > Create, paste this file, Deploy.
-# Then open http://<nas-ip>:7676 - the first account you create is the administrator.
+# UGREEN UGOS Pro: Docker > Project > Create, storage path Shared Folder/docker/dockelement,
+# paste this file, Deploy. Then open http://<nas-ip>:7676 - the first account you create
+# is the administrator.
 #
 # With `network_mode: host` Docker ignores the `ports` mapping and the app listens
 # directly on the NAS at PORT (7676). If you remove `network_mode: host`, set PORT=80
 # so that the 7676:80 mapping applies.
+#
+# Values are written out (no ${VAR} substitution) so the UGOS project editor and its
+# folder preflight see the real paths. If your storage pool is not volume1, change the
+# three /volume1/docker/dockelement/data paths below to the same new path.
 services:
   dockelement:
     image: ghcr.io/panhavad/dockelement:latest
@@ -21,16 +26,16 @@ services:
       - PORT=7676
       - HOST=0.0.0.0
       # Must be the same path on the NAS and inside the container (see volumes).
-      - DATA_DIR=${DATA_PATH:-/volume1/docker/dockelement/data}
-      - TZ=${TZ:-UTC}
-      # Long random string; keeps encrypted secrets readable after a restore or move (recommended).
-      - APP_SECRET=${APP_SECRET:-}
-      # Public URL if you publish DockElement (e.g. https://dock.example.com) - used for Google sign-in and webhooks.
-      - PUBLIC_URL=${PUBLIC_URL:-}
-      # Port 7676 is reachable directly on your LAN, so client IP headers are not trusted by default.
+      - DATA_DIR=/volume1/docker/dockelement/data
+      - TZ=UTC
+      # Port 7676 is reachable directly on your LAN, so client IP headers are not trusted.
       # Set to 1 only if every request goes through a proxy/tunnel you control.
-      - TRUST_PROXY=${TRUST_PROXY:-0}
+      - TRUST_PROXY=0
+      # Optional: long random string that keeps encrypted secrets readable after a restore or move.
+      # - APP_SECRET=change-me-to-a-long-random-string
+      # Optional: public URL if you publish DockElement (used for Google sign-in and webhooks).
+      # - PUBLIC_URL=https://dock.example.com
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path on both sides so relative bind mounts in deployed stacks resolve to real NAS paths.
-      - ${DATA_PATH:-/volume1/docker/dockelement/data}:${DATA_PATH:-/volume1/docker/dockelement/data}
+      - /volume1/docker/dockelement/data:/volume1/docker/dockelement/data

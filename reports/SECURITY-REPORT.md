@@ -1,7 +1,7 @@
 # DockElement security report
 
-- Date: 2026-12-09T17:27:20.545Z
-- Result: **PASS** (23/23 checks passed)
+- Date: 2026-12-10T00:51:29.552Z
+- Result: **PASS** (24/24 checks passed)
 
 | Area | Check | Result | Detail |
 | --- | --- | --- | --- |
@@ -24,6 +24,7 @@
 | Deployment | docker-compose.nas.yml uses the published GHCR image | PASS |  |
 | Deployment | docker-compose.nas.yml: data path identical on host and in container | PASS |  |
 | Deployment | docker-compose.nas.yml: client IP headers not trusted by default (port open on LAN) | PASS |  |
+| Deployment | docker-compose.nas.yml: no ${VAR} substitution (UGOS project editor compatible) | PASS |  |
 | Deployment | Healthchecks follow the configured PORT | PASS |  |
 | Deployment | App listens on port 80 inside the container | PASS |  |
 | Deployment | Production image installs runtime dependencies only | PASS |  |

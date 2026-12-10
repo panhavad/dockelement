@@ -72,14 +72,15 @@ docker compose up -d --build
 
 UGREEN UGOS Pro (DXP series):
 
-1. Open **Docker > Project > Create**, name it `dockelement`, choose a storage path (e.g. `/volume1/docker/dockelement`).
+1. Open **Docker > Project > Create**, name it `dockelement`, choose the storage path `Shared Folder/docker/dockelement` (an empty folder; do not copy the repository source into it).
 2. Paste the contents of `docker-compose.nas.yml` and click **Deploy**. UGOS pulls `ghcr.io/panhavad/dockelement:latest`; no login is needed.
 3. Open `http://<nas-ip>:7676` and create the first account (it becomes the administrator).
 
 Notes:
 
 - `network_mode: host` makes the app listen directly on the NAS on `PORT=7676`; Docker ignores the `7676:80` mapping in this mode. If you remove host networking, set `PORT=80` so the mapping applies.
-- Data is stored in `/volume1/docker/dockelement/data`, mounted at the same path inside the container. If your storage pool is not `volume1`, set `DATA_PATH` (Project > environment variables or a `.env` file).
+- Data is stored in `/volume1/docker/dockelement/data` (`Shared Folder/docker/dockelement/data`), mounted at the same path inside the container. If your storage pool is not `volume1`, change all three occurrences of that path in the file to the same new path. The file uses plain values (no `${VAR}` substitution) so the UGOS editor sees the real paths.
+- **"Project deployment failed" with only `WARNING: Error parsing config file (/root/.docker/config.json): read /root/.docker/config.json: is a directory`**: UGOS treats any Compose warning as a failure, even though the container was created. A container once bind-mounted the missing file `/root/.docker/config.json`, so Docker created an empty directory there. Replace it with an empty config file (run once, e.g. from the DockElement container terminal or SSH): `docker run --rm -v /root/.docker:/d alpine:3 sh -c 'rmdir /d/config.json && echo {} > /d/config.json'`, then delete and recreate the project.
 - Because port 7676 is open on the LAN, `TRUST_PROXY` defaults to `0` (forwarded IP headers are not trusted). To publish DockElement itself, route a Cloudflare Tunnel hostname to `http://<nas-ip>:7676` (or `http://localhost:7676` from a host-network `cloudflared`).
 - Update: in UGOS select the project and pull/redeploy, or run `docker compose -f docker-compose.nas.yml pull && docker compose -f docker-compose.nas.yml up -d`.
 - Stacks you deploy from DockElement still use `tunnel_net` for Cloudflare publishing; DockElement creates the network on first use.
@@ -408,7 +409,7 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-09 17:26 UTC - **69/69 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-10 00:50 UTC - **69/69 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |
