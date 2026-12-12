@@ -140,6 +140,7 @@ export function registerSourceRoutes(router, svc) {
     const used = store.data.stacks.filter((s) => s.tunnel && s.tunnel.connectionId === a.id).map((s) => s.name);
     if (used.length) throw new HttpError(409, `This connection is used by stack(s): ${used.join(', ')}.`);
     store.data.cloudflareAccounts.splice(store.data.cloudflareAccounts.indexOf(a), 1);
+    for (const id of svc.envs.tunnelUsers((t) => t.connectionId === a.id)) svc.envs.setTunnel(id, null);
     store.audit(ctx.user.username, 'cloudflare.disconnected', a.label);
     return { ok: true };
   });
@@ -171,6 +172,7 @@ export function registerSourceRoutes(router, svc) {
     if (usedByEnv.length) throw new HttpError(409, `Tunnel connects edge environment(s): ${usedByEnv.join(', ')}.`);
     if (used.length) throw new HttpError(409, `Tunnel is linked to stack(s): ${used.join(', ')}.`);
     await api.deleteTunnel(accountParam(ctx, conn), tunnelId);
+    for (const id of svc.envs.tunnelUsers((t) => t.tunnelId === tunnelId)) svc.envs.setTunnel(id, null);
     store.audit(ctx.user.username, 'tunnel.deleted', tunnelId);
     return { ok: true };
   });
@@ -239,6 +241,12 @@ export function registerSourceRoutes(router, svc) {
     const started = await docker.request('POST', `/containers/${created.data.Id}/start`);
     if (started.status >= 300) throw new HttpError(502, dockerErrorMessage(started));
     store.audit(ctx.user.username, 'tunnel.connector_started', `${name} (${tunnelId}) on ${svc.envs.name(envId)}`);
-    return { containerId: created.data.Id, name, envId };
+    // The connector now runs on this environment: make it the default tunnel for its stacks.
+    let assigned = false;
+    if (!svc.envs.tunnelOf(envId)) {
+      svc.envs.setTunnel(envId, { connectionId: conn.id, accountId, tunnelId, tunnelName: String((ctx.body || {}).tunnelName || tunnelId) });
+      assigned = true;
+    }
+    return { containerId: created.data.Id, name, envId, assigned };
   });
 }

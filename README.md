@@ -10,9 +10,10 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | --- | --- |
 | Stacks | Docker Compose stacks from a web editor (with live YAML validation) or a Git repository. Deploy, redeploy, pull and redeploy, stop, start, restart, delete (optionally with volumes). Encrypted environment variables. Live deployment log. |
 | Import / migrate | **Compose projects that DockElement did not create** (CLI, NAS Docker apps, Portainer, ...) are listed under *Unmanaged compose projects* on every environment. **Import** rebuilds the compose file from the running containers (image, ports, env, bind mounts, volumes, networks, restart, devices, healthcheck, labels, ...), lets you review it, and adopts the project under the same name without touching the containers - or redeploys from the rebuilt file. **Stop managing** hands a stack back without stopping anything. |
+| Move between environments | **Move a stack to another Docker host with its data, configuration and public hostname.** DockElement stops the stack, creates it on the target without starting it, copies every named volume, anonymous volume and bind mount, and **verifies each file (size, owner, permissions, SHA-256)** before starting it there. The Cloudflare route and DNS record switch to the target environment's tunnel and the route is removed from the previous tunnel. If any step fails, everything is rolled back and the stack restarts on the source. Source data is kept as a backup unless you choose to delete it. |
 | Sources | Connect **multiple GitHub accounts** with username and personal access token. Browse repositories, branches and files, then deploy a compose file with one click. Public HTTPS Git URLs work without an account. |
 | Polling mode | Per stack: check the branch every 1 minute to 6 hours and redeploy automatically on a new commit. Optional webhook URL for push-based redeploys. |
-| Cloudflare Tunnels | Connect Cloudflare with an API token, list, create and delete tunnels, run a `cloudflared` connector container, and manage public hostnames. **On a stack you pick the tunnel, service, port and hostname.** On deploy DockElement attaches the service to `tunnel_net`, writes the ingress rule and creates the proxied DNS record, so the site is live as soon as the deploy finishes. |
+| Cloudflare Tunnels | Connect Cloudflare with an API token, list, create and delete tunnels, run a `cloudflared` connector container, and manage public hostnames. **Each environment has its own assigned tunnel** (the one whose connector runs on that host): new stacks there publish through it by default, and moved stacks switch to it automatically. Edge environments created with a Cloudflare tunnel use it, and starting a connector on an environment without one assigns it. **On a stack you pick the tunnel, service, port and hostname.** On deploy DockElement attaches the service to `tunnel_net`, writes the ingress rule and creates the proxied DNS record, so the site is live as soon as the deploy finishes. |
 | Edge environments | **One management UI for many Docker hosts.** Every other machine runs the small DockElement **edge agent** (`docker-compose.edge.yml`), published at its own URL - DockElement can create the Cloudflare Tunnel, hostname and DNS record for it in one click. Switch environments from the sidebar; containers, images, networks, volumes, stacks (including Git + polling + tunnel publishing) and connectors work the same on every host. Requests are HMAC-signed per environment, with a heartbeat showing online/offline, host and Docker info. |
 | Resources | Containers (start, stop, restart, pause, kill, remove, bulk actions, logs, live CPU/memory/network stats, inspect, quick-run), images (pull job, remove, prune), networks (create, remove), volumes (create, remove, prune). |
 | Accounts | First user to sign up becomes administrator. Later registrations need approval: they can sign in but every feature is disabled. Admins add and remove users, reset passwords and 2FA, set roles and expiration dates. |
@@ -37,6 +38,8 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | ![Edge setup](docs/screenshots/edge-setup-cloudflare.png) One-click Cloudflare setup for an agent | ![Connected](docs/screenshots/edge-connected.png) Setup wizard detects the agent |
 | ![Edge containers](docs/screenshots/edge-containers.png) Containers on the edge host | ![Edge stack](docs/screenshots/edge-stack-deployed.png) Git stack deployed and published on the edge host |
 | ![Import list](docs/screenshots/stacks-import-list.png) Imported stack and unmanaged compose projects | ![Import dialog](docs/screenshots/stacks-import-dialog.png) Import: compose rebuilt from the running containers |
+| ![Environment tunnels](docs/screenshots/environments-tunnels.png) A Cloudflare tunnel assigned to each environment | ![Move dialog](docs/screenshots/stack-migrate.png) Move a stack: data to copy and tunnel switch |
+| ![Moved](docs/screenshots/stack-migrated.png) Every file verified, route switched to the new tunnel | |
 
 ## Quick start (local development, no Docker needed)
 
@@ -328,6 +331,37 @@ sequenceDiagram
   Note over U,S: Start/stop/restart/redeploy/Git/tunnel now work on the adopted project.<br/>POST /api/stacks/:id/release forgets the stack and keeps everything running.
 ```
 
+### Moving a stack to another environment
+
+Open a stack (or use the arrows icon in the stack list) and click **Move**. DockElement checks both hosts first and shows what will be copied and where the hostname goes. Nothing changes until you confirm.
+
+- **Tunnel:** the hostname moves to the tunnel assigned to the target environment (**Environments > Stack tunnel**). If none is assigned you pick one in the dialog and can save it for that environment.
+- **Data:** named volumes, anonymous volumes and bind mounts are matched by service and container path, so relative bind mounts land in the stack folder on the target and absolute ones at the same path. The Docker socket and host system paths (`/proc`, `/etc/localtime`, ...) and volumes on network drivers are skipped and listed.
+- **Safety:** the target must not already have containers or volumes of a project with the same name; an old copy left by an earlier move can be replaced explicitly in the dialog. The copy is verified file by file before the stack starts on the target; on any error the partial copy is removed, DNS points back to the previous tunnel and the stack restarts on the source.
+- **Edge agents** must run the current version (they report the `migrate` feature); update them before moving stacks to or from them. Uploads to agents go in signed 16 MB chunks, so large volumes work through Cloudflare's request size limit; the agent needs free space in its data folder for the largest volume while it is extracted.
+
+```mermaid
+sequenceDiagram
+  participant U as Browser
+  participant S as DockElement server
+  participant A as Source engine (local or agent)
+  participant B as Target engine (local or agent)
+  participant C as Cloudflare API
+  U->>S: GET /api/stacks/:id/migrate?target=env (preflight: online, name clashes, data, tunnel)
+  U->>S: POST /api/stacks/:id/migrate { target, tunnel?, rememberTunnel, removeSource, replaceStale }
+  S->>A: docker compose stop
+  S->>B: docker compose up --no-start (volumes, bind folders, containers)
+  loop every volume / bind mount
+    S->>A: helper container (never started) + GET archive (tar stream)
+    S->>B: helper container + PUT archive (chunked for agents)
+    S->>B: GET archive again, compare type/size/owner/mode/SHA-256 per file
+  end
+  S->>B: docker compose up -d
+  S->>C: ingress on target tunnel, CNAME -> target tunnel, remove route from previous tunnel
+  S->>A: docker compose down (or down -v + delete files when requested)
+  Note over S,B: Any failure: remove the partial copy on B, restore DNS, restart on A.
+```
+
 ### Polling mode and webhooks
 
 ```mermaid
@@ -405,7 +439,8 @@ server/            Node.js API (no framework)
   edge-app.js      edge agent (signed API, Docker allow-list proxy, stack jobs); entry: edge.js
   lib/             store, security (scrypt, TOTP, AES-GCM, rate limit), docker, docker-rules, git, github, cloudflare,
                    stacks (orchestration), stack-runner (compose execution shared with agents), compose-import (rebuild compose from
-                   running containers), environments, edge (signing + client), poller
+                   running containers), migrate (move stacks between environments), tar (streaming tar manifest + SHA-256),
+                   environments, edge (signing + client), poller
   routes/          auth, admin, docker, stacks, sources (GitHub + Cloudflare), environments
   mock/            mock Docker Engine, GitHub and Cloudflare APIs for dev and tests
 web/               Preact SPA built with Vite
@@ -434,7 +469,7 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-10 01:09 UTC - **71/71 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-12 14:41 UTC - **76/76 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |
@@ -444,6 +479,7 @@ Last run: 2026-12-10 01:09 UTC - **71/71 passed** (0 failed) on Node.js v26.13.0
 | edge.test.js | 9 | 9 | 0 |
 | http.test.js | 6 | 6 | 0 |
 | integrations.test.js | 4 | 4 | 0 |
+| migrate.test.js | 5 | 5 | 0 |
 | stacks.test.js | 9 | 9 | 0 |
 | unit.test.js | 12 | 12 | 0 |
 <!-- TEST-SUMMARY:END -->
@@ -457,4 +493,4 @@ Last run: 2026-12-10 01:09 UTC - **71/71 passed** (0 failed) on Node.js v26.13.0
 
 ## Compatibility
 
-New fields are always optional and defaults are applied when reading settings, so existing `db.json` files keep working after upgrades. Stacks created before edge environments existed belong to the `local` environment, and requests without the `X-DockElement-Env` header target the local engine exactly as before. The API keeps existing routes stable. The test suites cover all existing features and must stay green.
+New fields are always optional and defaults are applied when reading settings, so existing `db.json` files keep working after upgrades. Stacks created before edge environments existed belong to the `local` environment, and requests without the `X-DockElement-Env` header target the local engine exactly as before. Edge environments created with a Cloudflare tunnel before tunnel assignment existed use that tunnel as their assigned stack tunnel. The API keeps existing routes stable. The test suites cover all existing features and must stay green.

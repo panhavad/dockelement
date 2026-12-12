@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
-import { Layers, CirclePlus, Rocket, Square, Play, Trash2, Globe, RefreshCw, Pencil, Timer, Boxes, Import, Unlink, FileCode, TriangleAlert, Lock } from 'lucide-preact';
+import { Layers, CirclePlus, Rocket, Square, Play, Trash2, Globe, RefreshCw, Pencil, Timer, Boxes, Import, Unlink, FileCode, TriangleAlert, Lock, ArrowRightLeft } from 'lucide-preact';
 import { api } from '../api.js';
 import { useApi, useAction, useApp, currentEnv, toast } from '../state.js';
 import { Link, navigate } from '../router.jsx';
 import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, GitHubIcon, Modal, Alert, Spinner, confirmDialog } from '../components/ui.jsx';
 import { CodeEditor } from '../components/CodeEditor.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
+import { MigrateModal } from '../components/Migrate.jsx';
 import { timeAgo } from '../util.js';
 
 function ImportStackModal({ project, onClose, onDone }) {
@@ -86,6 +87,7 @@ export function stackHealth(stack, containers) {
   const own = containers.filter((c) => c.Labels && c.Labels['com.docker.compose.project'] === stack.name);
   const running = own.filter((c) => c.State === 'running').length;
   if (stack.status === 'deploying') return { color: 'blue', text: 'Deploying', running, total: own.length };
+  if (stack.status === 'migrating') return { color: 'blue', text: 'Moving', running, total: own.length };
   if (stack.status === 'error') return { color: 'red', text: 'Error', running, total: own.length };
   if (!own.length) return { color: '', text: stack.status === 'created' ? 'Not deployed' : 'Down', running, total: 0 };
   if (running === own.length) return { color: 'green', text: `${running}/${own.length} running`, running, total: own.length };
@@ -101,6 +103,7 @@ export function StacksList() {
   const discovered = useApi('/api/stacks/discovered', { interval: 15000 });
   const [q, setQ] = useState('');
   const [importing, setImporting] = useState(null);
+  const [moving, setMoving] = useState(null);
   const [busy, run] = useAction();
   useRefresh(() => {
     stacks.reload(true);
@@ -223,6 +226,7 @@ export function StacksList() {
               <IconButton size="sm" variant="success" icon={Play} title="Start" loading={busy === `${s.id}:start`} disabled={s.busy || !h.total} onClick={() => act(s, 'start')} />
             )}
             <IconButton size="sm" icon={Pencil} title="Edit" onClick={() => navigate(`/app/stacks/${s.id}`)} />
+            <IconButton size="sm" icon={ArrowRightLeft} title="Move to another environment" disabled={s.busy || s.status === 'deploying'} onClick={() => setMoving(s)} />
             <IconButton size="sm" icon={Unlink} title="Stop managing (keep containers running)" loading={busy === `${s.id}:release`} disabled={s.busy} onClick={() => release(s)} />
             <IconButton size="sm" variant="danger" icon={Trash2} title="Delete" loading={busy === `${s.id}:delete`} disabled={s.busy} onClick={() => remove(s)} />
           </span>
@@ -299,6 +303,16 @@ export function StacksList() {
             </tbody>
           </table>
         </Card>
+      )}
+      {moving && (
+        <MigrateModal
+          stack={moving}
+          onClose={() => setMoving(null)}
+          onStarted={(s) => {
+            setMoving(null);
+            navigate(`/app/stacks/${s.id}`);
+          }}
+        />
       )}
       {importing && (
         <ImportStackModal

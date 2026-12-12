@@ -4,9 +4,10 @@ import { newId, randomToken, safeEqual } from '../lib/security.js';
 import { STACK_NAME_RE, parseCompose, safeRelativePath, stackUrl } from '../lib/stacks.js';
 import { validateGitUrl, validateBranch } from '../lib/git.js';
 import { validateRepoName } from '../lib/github.js';
-import { validateHostname, validateCfId } from '../lib/cloudflare.js';
+import { validateHostname, validateCfId, cloudflareClient } from '../lib/cloudflare.js';
 import { dockerErrorMessage } from '../lib/docker.js';
 import { LOCAL_ENV } from '../lib/environments.js';
+import { validateTunnelChoice } from '../lib/migrate.js';
 import { composeFromInspect, composeProjectOf, isOneOff, projectSourceInfo } from '../lib/compose-import.js';
 
 export function registerStackRoutes(router, svc) {
@@ -42,6 +43,7 @@ export function registerStackRoutes(router, svc) {
     updatedAt: s.updatedAt,
     lastDeployAt: s.lastDeployAt || null,
     importedAt: s.importedAt || null,
+    migratedAt: s.migratedAt || null,
     git: s.git || null,
     polling: s.polling || { enabled: false, intervalSec: 300 },
     tunnel: s.tunnel || null,
@@ -274,6 +276,34 @@ export function registerStackRoutes(router, svc) {
     if (stacks.busy.has(stack.id)) throw new HttpError(409, 'The stack is busy. Wait for the current operation to finish.');
     stacks.release(stack, { actor: ctx.user.username });
     return { ok: true };
+  });
+
+  // ---- move a stack (data, configuration and tunnel route) to another environment ----
+  router.get('/api/stacks/:id/migrate', active, async (ctx) => {
+    const stack = find(ctx.params.id);
+    return { plan: await svc.migrations.plan(stack, String(ctx.query.target || ''), { replaceStale: ctx.query.replace === '1' }) };
+  });
+
+  router.post('/api/stacks/:id/migrate', active, async (ctx) => {
+    const stack = find(ctx.params.id);
+    const b = ctx.body || {};
+    const tunnel = validateTunnelChoice(svc, ctx.user, b.tunnel);
+    if (tunnel) {
+      const conn = store.data.cloudflareAccounts.find((a) => a.id === tunnel.connectionId);
+      const found = (await cloudflareClient(svc.cfg, svc.unseal(conn.tokenEnc)).tunnels(tunnel.accountId)).find((t) => t.id === tunnel.tunnelId);
+      if (!found) throw badRequest('That tunnel does not exist in the Cloudflare account.');
+      tunnel.tunnelName = found.name;
+    }
+    await svc.migrations.start(stack, {
+      targetId: String(b.target || ''),
+      tunnel,
+      rememberTunnel: !!b.rememberTunnel && ctx.user.role === 'admin',
+      removeSource: !!b.removeSource,
+      replaceStale: !!b.replaceStale,
+      actor: ctx.user.username,
+    });
+    ctx.status = 202;
+    return { stack: view(stack, ctx) };
   });
 
   router.post('/api/stacks/:id/:action', active, async (ctx) => {

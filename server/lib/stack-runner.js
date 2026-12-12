@@ -16,7 +16,7 @@ export const STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 const NETWORK_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
-const OPS = ['deploy', 'stop', 'start', 'restart', 'down', 'remove'];
+const OPS = ['deploy', 'create', 'stop', 'start', 'restart', 'down', 'remove'];
 
 export function parseCompose(text) {
   if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Compose file is empty.');
@@ -116,18 +116,19 @@ export async function runStackOp(cfg, docker, spec, log = () => {}) {
   const dir = path.join(cfg.dataDir, 'stacks', spec.id);
   fs.mkdirSync(dir, { recursive: true });
 
-  if (spec.op === 'deploy') {
+  if (spec.op === 'deploy' || spec.op === 'create') {
     const m = await materialize(cfg, spec, dir, log, true);
     if (spec.tunnel) await ensureNetwork(docker, spec.tunnel.network);
     const hasBuild = Object.values(m.doc.services).some((s) => s && s.build);
-    const args = ['up', '-d', '--remove-orphans'];
+    // `create` makes containers, networks and volumes without starting anything (used by migration)
+    const args = spec.op === 'create' ? ['up', '--no-start', '--remove-orphans'] : ['up', '-d', '--remove-orphans'];
     if (spec.pull) args.push('--pull', 'always');
     if (hasBuild) args.push('--build');
     await compose(cfg, spec, m.files, m.projectDir, args, log);
     return { commit: m.commit, composeText: m.composeText };
   }
 
-  const map = { stop: ['stop'], start: ['start'], restart: ['restart'], down: ['down', '--remove-orphans'], remove: ['down', '--remove-orphans', ...(spec.removeVolumes ? ['-v'] : [])] };
+  const map = { stop: ['stop'], start: ['start'], restart: ['restart'], down: ['down', '--remove-orphans', ...(spec.removeVolumes ? ['-v'] : [])], remove: ['down', '--remove-orphans', ...(spec.removeVolumes ? ['-v'] : [])] };
   let composeText = '';
   try {
     const m = await materialize(cfg, spec, dir, log, false);

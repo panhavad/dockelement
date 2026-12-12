@@ -3,7 +3,7 @@ import YAML from 'yaml';
 import {
   Layers, Save, Rocket, Square, Play, Trash2, RotateCw, Pencil, FileCode2, GitBranch, Link2, Timer, Webhook, Copy, CirclePlus, KeyRound, Type,
   Cloud, Waypoints, Globe, Box, Hash, Lock, ScrollText, Container, Upload, ClipboardPaste, CloudDownload, RefreshCw, ExternalLink, CircleCheck,
-  TriangleAlert, FolderGit2, Search,
+  TriangleAlert, FolderGit2, Search, ArrowRightLeft,
 } from 'lucide-preact';
 import { api } from '../api.js';
 import { useApi, useAction, toast, appStore, useApp, setEnv, currentEnv } from '../state.js';
@@ -13,6 +13,7 @@ import { CodeEditor } from '../components/CodeEditor.jsx';
 import { PageHead } from '../components/Page.jsx';
 import { timeAgo, copyText, containerName, stateColor, formatDate } from '../util.js';
 import { stackHealth } from './Stacks.jsx';
+import { MigrateModal } from '../components/Migrate.jsx';
 
 const TEMPLATE = `services:
   web:
@@ -135,6 +136,7 @@ export function StackEditor({ id }) {
   const [loadError, setLoadError] = useState(null);
   const [busy, run] = useAction();
   const [pasteOpen, setPasteOpen] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [repoFilter, setRepoFilter] = useState('');
   const logRef = useRef(null);
 
@@ -207,8 +209,9 @@ export function StackEditor({ id }) {
   }, [tree.data]);
   useEffect(() => {
     if (form && form.tunnelEnabled && !t.connectionId && cfConns.data && cfConns.data.connections.length) {
-      const own = env.tunnel && cfConns.data.connections.find((c) => c.id === env.tunnel.connectionId);
-      if (own) setTunnel({ connectionId: own.id, accountId: env.tunnel.accountId, tunnelId: env.tunnel.tunnelId });
+      const assigned = env.assignedTunnel || env.tunnel;
+      const own = assigned && cfConns.data.connections.find((c) => c.id === assigned.connectionId);
+      if (own) setTunnel({ connectionId: own.id, accountId: assigned.accountId, tunnelId: assigned.tunnelId });
       else {
         const c = cfConns.data.connections[0];
         setTunnel({ connectionId: c.id, accountId: c.accounts[0] && c.accounts[0].id });
@@ -359,6 +362,9 @@ export function StackEditor({ id }) {
                 )}
                 <Button icon={RotateCw} loading={busy === 'restart'} disabled={deploying || !health || !health.total} onClick={() => lifecycle('restart')}>
                   Restart
+                </Button>
+                <Button icon={ArrowRightLeft} disabled={deploying} onClick={() => setMoving(true)} title="Move the stack, its data and its tunnel route to another environment">
+                  Move
                 </Button>
                 <Button variant="danger" icon={Trash2} loading={busy === 'delete'} disabled={deploying} onClick={remove}>
                   Delete
@@ -617,11 +623,15 @@ export function StackEditor({ id }) {
           </Alert>
         ) : (
           <div class="stack-v">
-            {env.type === 'edge' && (
+            {env.assignedTunnel ? (
               <Alert icon={Waypoints}>
-                This stack runs on <b>{env.name}</b>. Pick a tunnel whose cloudflared connector runs on that machine{env.tunnel ? <> - <b>{env.tunnel.tunnelName}</b> (the agent's own tunnel) is selected by default</> : ''}.
+                Stacks on <b>{env.name}</b> publish through <b>{env.assignedTunnel.tunnelName}</b>, the tunnel assigned to this environment{t.tunnelId && t.tunnelId !== env.assignedTunnel.tunnelId ? <>. You picked a different tunnel - make sure its connector runs on {env.name}</> : ''}.
               </Alert>
-            )}
+            ) : env.type === 'edge' ? (
+              <Alert icon={Waypoints}>
+                This stack runs on <b>{env.name}</b>. Pick a tunnel whose cloudflared connector runs on that machine, or <Link href="/app/environments">assign one to the environment</Link> so it is selected by default.
+              </Alert>
+            ) : null}
             <div class="grid grid-3">
               <Field label="Cloudflare connection">
                 <Select icon={Cloud} value={t.connectionId} onChange={(v) => {
@@ -700,7 +710,7 @@ export function StackEditor({ id }) {
             )}
           </span>
           <Button variant="primary" icon={Rocket} loading={busy === 'deploy' || deploying} disabled={deploying} onClick={() => save(true)}>
-            {isNew ? 'Deploy the stack' : deploying ? 'Deploying...' : 'Update & redeploy'}
+            {isNew ? 'Deploy the stack' : stack && stack.status === 'migrating' ? 'Moving...' : deploying ? 'Deploying...' : 'Update & redeploy'}
           </Button>
         </div>
       </Card>
@@ -772,6 +782,16 @@ export function StackEditor({ id }) {
         </Card>
       )}
 
+      {moving && stack && (
+        <MigrateModal
+          stack={stack}
+          onClose={() => setMoving(false)}
+          onStarted={(s) => {
+            setMoving(false);
+            setStack(s);
+          }}
+        />
+      )}
       {pasteOpen && (
         <EnvPasteModal
           onClose={() => setPasteOpen(false)}

@@ -9,6 +9,7 @@ import { Link, navigate } from '../router.jsx';
 import { Card, Badge, Button, IconButton, Empty, Modal, Field, Input, PasswordInput, Select, Segmented, Alert, Spinner, confirmDialog } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { envStatusColor } from '../components/Layout.jsx';
+import { AssignTunnelModal } from '../components/Migrate.jsx';
 import { timeAgo, formatBytes, copyText } from '../util.js';
 
 function statusBadge(e) {
@@ -336,12 +337,17 @@ export function Environments() {
                       <dd>{s.lastSeen ? timeAgo(s.lastSeen) : 'never'}</dd>
                       {e.tunnel && (
                         <>
-                          <dt>Tunnel</dt>
+                          <dt>Agent tunnel</dt>
                           <dd>{e.tunnel.tunnelName}</dd>
                         </>
                       )}
                     </>
                   )}
+                  <dt>Stack tunnel</dt>
+                  <dd class="row" style={{ gap: 4, flexWrap: 'nowrap' }} title="Stacks on this environment publish through this Cloudflare tunnel; moved stacks switch to it">
+                    {e.assignedTunnel ? <span class="row" style={{ gap: 4 }}><Waypoints size={13} /> {e.assignedTunnel.tunnelName}</span> : <span class="muted">Not assigned</span>}
+                    {isAdmin && <IconButton size="sm" icon={Pencil} title={`Assign the stack tunnel of ${e.name}`} onClick={() => setModal({ type: 'tunnel', env: e })} />}
+                  </dd>
                   <dt>Stacks</dt>
                   <dd>{e.stacks}</dd>
                 </dl>
@@ -389,6 +395,7 @@ export function Environments() {
       {modal && modal.type === 'add' && <AddModal onClose={() => setModal(null)} onCreated={(env, setup) => { reload(); setModal({ type: 'setup', env, setup }); }} />}
       {modal && modal.type === 'setup' && <SetupModal env={modal.env} setup={modal.setup} onClose={() => { setModal(null); reload(); }} />}
       {modal && modal.type === 'edit' && <EditModal env={modal.env} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
+      {modal && modal.type === 'tunnel' && <AssignTunnelModal env={modal.env} onClose={() => setModal(null)} onDone={() => { setModal(null); reload(); }} />}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { createDockerClient } from './lib/docker.js';
 import { StackService } from './lib/stacks.js';
 import { Poller } from './lib/poller.js';
 import { EnvService } from './lib/environments.js';
+import { MigrationService } from './lib/migrate.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerDockerRoutes } from './routes/docker.js';
@@ -31,9 +32,16 @@ export function createApp(overrides = {}) {
   svc.stacks = new StackService(svc);
   svc.poller = new Poller(svc);
   svc.envs = new EnvService(svc);
+  svc.migrations = new MigrationService(svc);
 
-  // Stacks interrupted by a restart must not stay "deploying" forever.
-  for (const s of store.data.stacks) if (s.status === 'deploying') s.status = 'error';
+  // Stacks interrupted by a restart must not stay "deploying"/"migrating" forever.
+  for (const s of store.data.stacks) {
+    if (s.status === 'deploying') s.status = 'error';
+    if (s.status === 'migrating') {
+      s.status = 'error';
+      s.error = 'DockElement restarted during a migration. Check both environments, then redeploy the stack where it should run.';
+    }
+  }
 
   const router = new Router();
   registerAuthRoutes(router, svc);

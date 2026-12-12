@@ -51,9 +51,25 @@ export function createDockerClient(dockerHost) {
     });
   }
 
+  /** Raw streaming request; `body` may be a Readable. Resolves with the response stream. */
+  function stream(method, apiPath, { query, body, headers = {}, timeout = 10 * 60 * 1000 } = {}) {
+    const qs = query ? `?${new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== null)).toString()}` : '';
+    return new Promise((resolve, reject) => {
+      const req = http.request({ ...target, method, path: apiPath + qs, headers: { Host: 'docker', ...headers }, timeout }, (res) => resolve({ status: res.statusCode, headers: res.headers, stream: res }));
+      req.on('timeout', () => req.destroy(new Error(`Docker API timeout on ${method} ${apiPath}`)));
+      req.on('error', (err) => reject(err.code ? new DockerUnavailableError(err) : err));
+      if (body && typeof body.pipe === 'function') {
+        body.on('error', (err) => req.destroy(err));
+        body.pipe(req);
+      } else req.end(body || undefined);
+    });
+  }
+
   return {
     host: dockerHost,
     request,
+    stream,
+    ...archiveApi(stream),
     async ping() {
       try {
         const r = await request('GET', '/_ping', { timeout: 3000 });
@@ -101,4 +117,51 @@ export function dockerErrorMessage(r) {
   if (r.data && typeof r.data === 'object' && r.data.message) return r.data.message;
   if (typeof r.data === 'string' && r.data) return r.data.slice(0, 500);
   return `Docker API responded with ${r.status}`;
+}
+
+async function readAll(s) {
+  const chunks = [];
+  for await (const c of s) chunks.push(c);
+  return Buffer.concat(chunks);
+}
+
+export async function streamError(r) {
+  const buf = await readAll(r.stream).catch(() => Buffer.alloc(0));
+  let msg = '';
+  try {
+    msg = JSON.parse(buf.toString('utf8')).message;
+  } catch {
+    msg = buf.toString('utf8').slice(0, 300);
+  }
+  const err = new Error(msg || `Docker API responded with ${r.status}`);
+  err.status = r.status;
+  return err;
+}
+
+/** Go's os.ModeDir bit as reported in X-Docker-Container-Path-Stat. */
+export const isDirMode = (mode) => Math.floor(Number(mode) / 2147483648) % 2 === 1;
+
+/** Docker archive endpoints (docker cp) on top of a streaming request function. */
+export function archiveApi(stream) {
+  const p = (id) => `/containers/${encodeURIComponent(id)}/archive`;
+  return {
+    async getArchive(id, path) {
+      const r = await stream('GET', p(id), { query: { path } });
+      if (r.status !== 200) throw await streamError(r);
+      return r.stream;
+    },
+    async statPath(id, path) {
+      const r = await stream('HEAD', p(id), { query: { path } });
+      if (r.stream) r.stream.resume();
+      if (r.status === 404) return null;
+      if (r.status !== 200) throw new Error(`Could not stat ${path} (Docker API responded with ${r.status}).`);
+      const raw = r.headers['x-docker-container-path-stat'];
+      return raw ? JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) : null;
+    },
+    async putArchive(id, path, body) {
+      const r = await stream('PUT', p(id), { query: { path }, body, headers: { 'Content-Type': 'application/x-tar' } });
+      if (r.status !== 200) throw await streamError(r);
+      r.stream.resume();
+    },
+  };
 }

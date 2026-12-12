@@ -34,6 +34,7 @@ export function registerEnvironmentRoutes(router, svc) {
     mode: e.mode,
     tunnel: e.tunnel ? { hostname: e.tunnel.hostname, tunnelName: e.tunnel.tunnelName, tunnelId: e.tunnel.tunnelId, connectionId: e.tunnel.connectionId, accountId: e.tunnel.accountId } : null,
     access: !!(e.access && e.access.clientId),
+    assignedTunnel: envs.tunnelOf(e.id),
     status: e.status || { online: false },
     stacks: stacksOn(e.id).length,
     createdAt: e.createdAt,
@@ -65,7 +66,7 @@ export function registerEnvironmentRoutes(router, svc) {
   };
 
   router.get('/api/environments', active, async () => {
-    const local = { id: LOCAL_ENV, name: envs.name(LOCAL_ENV), type: 'local', url: cfg.dockerHost, secure: true, status: { online: await svc.docker.ping() }, stacks: stacksOn(LOCAL_ENV).length };
+    const local = { id: LOCAL_ENV, name: envs.name(LOCAL_ENV), type: 'local', url: cfg.dockerHost, secure: true, assignedTunnel: envs.tunnelOf(LOCAL_ENV), status: { online: await svc.docker.ping() }, stacks: stacksOn(LOCAL_ENV).length };
     return { environments: [local, ...envs.list.map(view)] };
   });
 
@@ -103,6 +104,7 @@ export function registerEnvironmentRoutes(router, svc) {
       const token = await api.tunnelToken(accountId, tunnel.id);
       env.url = `https://${hostname}`;
       env.tunnel = { connectionId: conn.id, accountId, tunnelId: tunnel.id, tunnelName, hostname, zoneId };
+      env.stackTunnel = { connectionId: conn.id, accountId, tunnelId: tunnel.id, tunnelName };
       env.tunnelTokenEnc = svc.seal(token);
     } else {
       env.url = validateUrl(b.url);
@@ -114,6 +116,28 @@ export function registerEnvironmentRoutes(router, svc) {
   });
 
   router.get('/api/environments/:id/setup', admin, (ctx) => ({ setup: setupInfo(find(ctx.params.id)) }));
+
+  /** Assigns the Cloudflare tunnel that serves stacks on an environment (`local` included). */
+  router.put('/api/environments/:id/tunnel', admin, async (ctx) => {
+    const id = ctx.params.id;
+    if (!envs.exists(id)) throw notFound('Environment not found.');
+    const b = ctx.body || {};
+    if (!b.tunnelId) {
+      envs.setTunnel(id, null);
+      store.audit(ctx.user.username, 'environment.tunnel_cleared', envs.name(id));
+      return { assignedTunnel: null };
+    }
+    const conn = store.data.cloudflareAccounts.find((x) => x.id === b.connectionId);
+    if (!conn) throw badRequest('Select a Cloudflare connection.');
+    const accountId = validateCfId(String(b.accountId || ''), 'account');
+    if (!conn.accounts.some((a) => a.id === accountId)) throw badRequest('That Cloudflare account is not available on this connection.');
+    const tunnelId = validateCfId(String(b.tunnelId), 'tunnel');
+    const found = (await cloudflareClient(cfg, svc.unseal(conn.tokenEnc)).tunnels(accountId)).find((t) => t.id === tunnelId);
+    if (!found) throw badRequest('That tunnel does not exist in the Cloudflare account.');
+    const t = envs.setTunnel(id, { connectionId: conn.id, accountId, tunnelId, tunnelName: found.name });
+    store.audit(ctx.user.username, 'environment.tunnel_assigned', `${envs.name(id)}: ${found.name}`);
+    return { assignedTunnel: t };
+  });
 
   router.patch('/api/environments/:id', admin, (ctx) => {
     const e = find(ctx.params.id);

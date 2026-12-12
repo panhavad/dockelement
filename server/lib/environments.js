@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { HttpError, notFound } from './http.js';
 import { createEdgeClient } from './edge.js';
 import { runStackOp } from './stack-runner.js';
@@ -44,6 +46,7 @@ export class EnvService {
       key: this.svc.unseal(env.keyEnc),
       access: env.access && env.access.clientId ? { clientId: env.access.clientId, clientSecret: this.svc.unseal(env.access.clientSecretEnc) } : null,
       pollMs: this.svc.cfg.edgePollMs,
+      uploadChunk: this.svc.cfg.edgeUploadChunk,
     });
     this.clients.set(env.id, { cacheKey, client });
     return client;
@@ -77,6 +80,51 @@ export class EnvService {
     return { run: (spec, log) => client.runJob(spec, log) };
   }
 
+  /** True when the stack folder on that host exists and is not empty (data left by an earlier move). */
+  async stackFolderUsed(id, stackId) {
+    if (!id || id === LOCAL_ENV) {
+      try {
+        return fs.readdirSync(path.join(this.svc.cfg.dataDir, 'stacks', stackId)).length > 0;
+      } catch {
+        return false;
+      }
+    }
+    return this.edge(id).stackFolderUsed(stackId);
+  }
+
+  /**
+   * Cloudflare tunnel whose connector runs on this environment; stacks deployed
+   * there publish through it and migrations switch to it. Edge environments
+   * created with a Cloudflare tunnel use that tunnel unless an admin changes it.
+   */
+  tunnelOf(id) {
+    if (!id || id === LOCAL_ENV) return this.svc.store.data.localTunnel || null;
+    const env = this.find(id);
+    if (!env) return null;
+    if ('stackTunnel' in env) return env.stackTunnel || null;
+    return env.tunnel ? { connectionId: env.tunnel.connectionId, accountId: env.tunnel.accountId, tunnelId: env.tunnel.tunnelId, tunnelName: env.tunnel.tunnelName } : null;
+  }
+
+  setTunnel(id, tunnel) {
+    const t = tunnel ? { connectionId: tunnel.connectionId, accountId: tunnel.accountId, tunnelId: tunnel.tunnelId, tunnelName: String(tunnel.tunnelName || '').slice(0, 100) } : null;
+    if (!id || id === LOCAL_ENV) this.svc.store.data.localTunnel = t;
+    else {
+      const env = this.find(id);
+      if (!env) throw notFound('Environment not found.');
+      env.stackTunnel = t;
+    }
+    this.svc.store.save();
+    return t;
+  }
+
+  /** Environment ids whose assigned tunnel matches `pred`. */
+  tunnelUsers(pred) {
+    return [LOCAL_ENV, ...this.list.map((e) => e.id)].filter((id) => {
+      const t = this.tunnelOf(id);
+      return t && pred(t);
+    });
+  }
+
   async check(env) {
     const prev = env.status || {};
     try {
@@ -86,6 +134,7 @@ export class EnvService {
         lastSeen: new Date().toISOString(),
         lastCheck: new Date().toISOString(),
         agentVersion: info.version,
+        features: Array.isArray(info.features) ? info.features : [],
         hostname: info.hostname,
         platform: info.platform,
         dockerReachable: !!info.docker && info.docker.reachable,

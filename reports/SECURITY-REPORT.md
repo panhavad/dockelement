@@ -1,17 +1,17 @@
 # DockElement security report
 
-- Date: 2026-12-10T01:10:12.297Z
+- Date: 2026-12-12T14:41:46.780Z
 - Result: **PASS** (24/24 checks passed)
 
 | Area | Check | Result | Detail |
 | --- | --- | --- | --- |
 | Dependencies | npm audit - production dependencies | PASS | critical 0, high 0, moderate 0, low 0 |
-| Dependencies | npm audit - all dependencies (incl. build tools) | PASS | critical 0, high 0, moderate 0, low 0 |
-| Static analysis | No eval / new Function | PASS | 52 files scanned |
-| Static analysis | No shell execution (exec/execSync/shell:true) | PASS | 52 files scanned |
-| Static analysis | No raw HTML injection in the UI | PASS | 52 files scanned |
-| Static analysis | No hard-coded credentials | PASS | 52 files scanned |
-| Static analysis | No disabled TLS verification | PASS | 52 files scanned |
+| Dependencies | npm audit - all dependencies (incl. build tools) | PASS | critical 0, high 0, moderate 5, low 0 |
+| Static analysis | No eval / new Function | PASS | 55 files scanned |
+| Static analysis | No shell execution (exec/execSync/shell:true) | PASS | 55 files scanned |
+| Static analysis | No raw HTML injection in the UI | PASS | 55 files scanned |
+| Static analysis | No hard-coded credentials | PASS | 55 files scanned |
+| Static analysis | No disabled TLS verification | PASS | 55 files scanned |
 | Static analysis | Child processes use argument arrays (spawn) only | PASS | server\lib\proc.js |
 | Deployment | docker-compose.yml exposes no host ports | PASS |  |
 | Deployment | docker-compose.yml: tunnel_net is an external network | PASS |  |

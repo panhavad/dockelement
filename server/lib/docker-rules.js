@@ -36,6 +36,10 @@ export const INTERNAL_RULES = [
   ['GET', new RegExp(`^/containers/${ID}/stats$`)],
   ['POST', /^\/containers\/create$/],
   ['POST', /^\/images\/create$/],
+  // stack migration: copy volume / bind-mount data through helper containers
+  ['GET', new RegExp(`^/containers/${ID}/archive$`)],
+  ['HEAD', new RegExp(`^/containers/${ID}/archive$`)],
+  ['PUT', new RegExp(`^/containers/${ID}/archive$`)],
 ];
 
 export const isAllowed = (rules, method, apiPath) => rules.some(([m, re]) => m === method && re.test(apiPath));
