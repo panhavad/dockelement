@@ -94,7 +94,7 @@ export function registerSourceRoutes(router, svc) {
   });
 
   // ---------------- Cloudflare ----------------
-  const cfView = (a) => ({ id: a.id, label: a.label, accounts: a.accounts, owner: ownerName(a.ownerId), ownerId: a.ownerId, createdAt: a.createdAt });
+  const cfView = (a) => ({ id: a.id, label: a.label, accounts: a.accounts, owner: ownerName(a.ownerId), ownerId: a.ownerId, createdAt: a.createdAt, updatedAt: a.updatedAt || null, permissions: a.permissions || null });
   const cf = (ctx) => {
     const a = findOwned(store.data.cloudflareAccounts, ctx, ctx.params.id);
     return { conn: a, api: cloudflareClient(cfg, svc.unseal(a.tokenEnc)) };
@@ -103,6 +103,25 @@ export function registerSourceRoutes(router, svc) {
     const accountId = validateCfId(String(ctx.query.accountId || (ctx.body || {}).accountId || ''), 'account');
     if (!conn.accounts.some((x) => x.id === accountId)) throw badRequest('That Cloudflare account is not available on this connection.');
     return accountId;
+  };
+  /** Runs the non-destructive permission probe for every account of the connection. */
+  async function checkConnection(conn, api) {
+    const results = [];
+    for (const a of conn.accounts) {
+      try {
+        results.push({ ...(await api.checkPermissions(a.id)), accountName: a.name });
+      } catch (err) {
+        results.push({ accountId: a.id, accountName: a.name, ok: false, error: err.message, checks: [] });
+      }
+    }
+    const missing = [...new Set(results.flatMap((r) => r.checks.filter((c) => !c.ok).map((c) => c.label)))];
+    conn.permissions = { checkedAt: new Date().toISOString(), ok: results.every((r) => r.ok), missing, accounts: results };
+    return conn.permissions;
+  }
+  const tokenOf = (body) => {
+    const token = String((body || {}).token || '').trim();
+    if (token.length < 20 || token.length > 300) throw badRequest('Enter a Cloudflare API token.');
+    return token;
   };
 
   router.get('/api/cloudflare/accounts', active, (ctx) => ({ connections: owned(store.data.cloudflareAccounts, ctx).map(cfView) }));
@@ -130,8 +149,46 @@ export function registerSourceRoutes(router, svc) {
       tokenEnc: svc.seal(token.trim()),
       createdAt: new Date().toISOString(),
     };
+    await checkConnection(conn, api);
     store.data.cloudflareAccounts.push(conn);
     store.audit(ctx.user.username, 'cloudflare.connected', conn.label);
+    return { connection: cfView(conn) };
+  });
+
+  /** Replaces the API token (e.g. after adding permissions) while stacks and environments stay linked. */
+  router.patch('/api/cloudflare/accounts/:id', active, async (ctx) => {
+    const conn = findOwned(store.data.cloudflareAccounts, ctx, ctx.params.id);
+    const b = ctx.body || {};
+    if (b.label !== undefined) conn.label = String(b.label).trim().slice(0, 60) || conn.label;
+    if (b.token !== undefined) {
+      const token = tokenOf(b);
+      const api = cloudflareClient(cfg, token);
+      let listed = null;
+      try {
+        listed = await api.accounts();
+      } catch (err) {
+        if (err.status !== 400) throw err;
+      }
+      const accounts = listed && listed.length ? listed : conn.accounts;
+      if (!listed) await api.tunnels(conn.accounts[0].id);
+      const used = new Set([
+        ...store.data.stacks.filter((s) => s.tunnel && s.tunnel.connectionId === conn.id).map((s) => s.tunnel.accountId),
+        ...svc.envs.tunnelUsers((t) => t.connectionId === conn.id).map((id) => svc.envs.tunnelOf(id).accountId),
+      ]);
+      const lost = [...used].filter((id) => !accounts.some((a) => a.id === id));
+      if (lost.length) throw badRequest(`The new token cannot access Cloudflare account ${lost.join(', ')}, which stacks or environments use.`);
+      conn.accounts = accounts;
+      conn.tokenEnc = svc.seal(token);
+      await checkConnection(conn, api);
+      store.audit(ctx.user.username, 'cloudflare.token_updated', conn.label);
+    }
+    conn.updatedAt = new Date().toISOString();
+    return { connection: cfView(conn) };
+  });
+
+  router.post('/api/cloudflare/accounts/:id/check', active, async (ctx) => {
+    const { conn, api } = cf(ctx);
+    await checkConnection(conn, api);
     return { connection: cfView(conn) };
   });
 

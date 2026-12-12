@@ -39,7 +39,7 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | ![Edge containers](docs/screenshots/edge-containers.png) Containers on the edge host | ![Edge stack](docs/screenshots/edge-stack-deployed.png) Git stack deployed and published on the edge host |
 | ![Import list](docs/screenshots/stacks-import-list.png) Imported stack and unmanaged compose projects | ![Import dialog](docs/screenshots/stacks-import-dialog.png) Import: compose rebuilt from the running containers |
 | ![Environment tunnels](docs/screenshots/environments-tunnels.png) A Cloudflare tunnel assigned to each environment | ![Move dialog](docs/screenshots/stack-migrate.png) Move a stack: data to copy and tunnel switch |
-| ![Moved](docs/screenshots/stack-migrated.png) Every file verified, route switched to the new tunnel | |
+| ![Moved](docs/screenshots/stack-migrated.png) Every file verified, route switched to the new tunnel | ![Token permissions](docs/screenshots/tunnels-permissions.png) Missing Cloudflare token permissions detected, fixed with Update token |
 
 ## Quick start (local development, no Docker needed)
 
@@ -379,13 +379,25 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  A[Connect Cloudflare API token] --> B[List accounts, tunnels, zones]
+  A[Connect Cloudflare API token] --> P[Check token permissions without changing anything]
+  P --> B[List accounts, tunnels, zones]
   B --> C[Create tunnel - remotely managed]
   C --> D[Run connector: cloudflared container on tunnel_net with tunnel token]
   D --> E[Add public hostname manually or link from a stack]
   E --> F[Ingress rule + DNS CNAME]
   F --> G[https://hostname reachable]
 ```
+
+**API token permissions** (Cloudflare dashboard > My Profile > API Tokens > Create Custom Token):
+
+| Type | Permission | Needed for |
+| --- | --- | --- |
+| Account | **Cloudflare Tunnel: Edit** (newer dashboards: **Cloudflare One Connector: cloudflared: Edit**) | creating tunnels, connector tokens, **public hostnames (stack deploys)** |
+| Zone | **DNS: Edit** (for the domains you publish on) | the proxied CNAME of each hostname |
+| Zone | Zone: Read | listing your domains |
+| Account | Account Settings: Read (optional) | finding the account automatically |
+
+**"Authentication error" when deploying a stack or adding a hostname, while the tunnel list works:** the token can read but not write - usually *Cloudflare Tunnel* or *DNS* was granted as **Read**. DockElement checks the permissions when a token is connected (and on **Check permissions**), shows which ones are missing on the Tunnels page, and names the missing permission in deploy errors. Fix the token in Cloudflare (or create a new one) and click **Update token** on the connection: the token is replaced in place, so stacks and environments that use the connection stay linked. Write access is probed with requests Cloudflare must reject (a configuration for a tunnel that does not exist, an empty DNS record), so checking never changes anything.
 
 ### Docker resources
 
@@ -469,7 +481,7 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-12 14:41 UTC - **76/76 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-12 15:23 UTC - **77/77 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |
@@ -478,7 +490,7 @@ Last run: 2026-12-12 14:41 UTC - **76/76 passed** (0 failed) on Node.js v26.13.0
 | docker.test.js | 9 | 9 | 0 |
 | edge.test.js | 9 | 9 | 0 |
 | http.test.js | 6 | 6 | 0 |
-| integrations.test.js | 4 | 4 | 0 |
+| integrations.test.js | 5 | 5 | 0 |
 | migrate.test.js | 5 | 5 | 0 |
 | stacks.test.js | 9 | 9 | 0 |
 | unit.test.js | 12 | 12 | 0 |

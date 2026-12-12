@@ -36,12 +36,18 @@ export class Store {
     this.data = data;
   }
 
-  save() {
+  save(delay = 25) {
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.flush();
-    }, 25);
+      try {
+        this.flush();
+      } catch (err) {
+        // e.g. Windows antivirus briefly locking db.json: keep the data in memory and retry
+        console.error(`[store] could not write ${this.file}: ${err.message}; retrying`);
+        this.save(1000);
+      }
+    }, delay);
   }
 
   flush() {

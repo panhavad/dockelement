@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestEnv, adminClient } from './helpers.js';
+import { startTestEnv, adminClient, waitFor } from './helpers.js';
 
 let env;
 let admin;
@@ -72,4 +72,58 @@ test('Cloudflare: manual public hostname routes and connector container', async 
   assert.deepEqual(inspect.Config.Cmd, ['tunnel', '--no-autoupdate', 'run']);
   assert.ok(inspect.Config.Env.some((e) => e.startsWith('TUNNEL_TOKEN=')));
   assert.ok(Object.keys(inspect.NetworkSettings.Networks).includes('tunnel_net'));
+});
+
+test('Cloudflare: missing token permissions are detected, explained on deploy and fixed by replacing the token in place', async () => {
+  const ZONE = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const r = await admin.post('/api/cloudflare/accounts', { token: 'cf_readonly_token_abcdefghijkl', label: 'Read only' });
+  assert.equal(r.status, 200, 'a read-only token still connects');
+  const c = r.data.connection;
+  const acc = c.accounts[0].id;
+  assert.equal(c.permissions.ok, false);
+  assert.deepEqual(Object.fromEntries(c.permissions.accounts[0].checks.map((x) => [x.key, x.ok])), { tunnelRead: true, tunnelEdit: false, zoneRead: true, dnsEdit: false });
+  assert.ok(c.permissions.missing.some((m) => m.includes('Cloudflare Tunnel > Edit')));
+
+  const t = [...env.cloudflare.tunnels.values()].find((x) => x.name === 'home');
+  const route = await admin.put(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes`, { accountId: acc, hostname: 'perm.example.com', service: 'http://web:80', zoneId: ZONE });
+  assert.equal(route.status, 400);
+  assert.match(route.data.error, /refused the API token .*permission "Account > Cloudflare Tunnel > Edit/);
+  assert.match(route.data.error, /Update token/);
+
+  const s = await admin.post('/api/stacks', {
+    name: 'cfperm',
+    source: 'editor',
+    compose: 'services:\n  web:\n    image: nginx:1.27-alpine\n',
+    tunnel: { connectionId: c.id, accountId: acc, tunnelId: t.id, tunnelName: 'home', zoneId: ZONE, zoneName: 'example.com', hostname: 'perm.example.com', service: 'web', port: 80 },
+    deploy: true,
+  });
+  const settle = () => waitFor(async () => {
+    const x = (await admin.get(`/api/stacks/${s.data.stack.id}`)).data.stack;
+    return !x.busy && x.status !== 'deploying' && x;
+  });
+  const failed = await settle();
+  assert.equal(failed.status, 'error');
+  assert.match(failed.error, /Cloudflare Tunnel > Edit/, 'the deploy error names the missing permission');
+  assert.equal((await admin.del(`/api/cloudflare/accounts/${c.id}`)).status, 409, 'connection in use cannot be deleted - hence Update token');
+
+  assert.equal((await admin.patch(`/api/cloudflare/accounts/${c.id}`, { token: 'invalid-token-xxxxxxxxxxxx' })).status, 400);
+  const nodns = (await admin.patch(`/api/cloudflare/accounts/${c.id}`, { token: 'cf_nodns_token_abcdefghijklmn' })).data.connection;
+  assert.deepEqual(nodns.permissions.missing, ['Zone > DNS > Edit']);
+  assert.match(nodns.permissions.accounts[0].checks.find((x) => x.key === 'dnsEdit').detail, /example\.com/);
+
+  const dnsBefore = env.cloudflare.dns.length;
+  const fixed = await admin.patch(`/api/cloudflare/accounts/${c.id}`, { token: 'cf_full_token_abcdefghijklmnop' });
+  assert.equal(fixed.status, 200);
+  assert.equal(fixed.data.connection.permissions.ok, true);
+  assert.deepEqual(fixed.data.connection.permissions.missing, []);
+  assert.equal(env.cloudflare.dns.length, dnsBefore, 'permission probes never create DNS records');
+  assert.ok(!env.cloudflare.configs.has('00000000-0000-0000-0000-000000000000'), 'permission probes never write tunnel configs');
+  assert.equal((await admin.post(`/api/cloudflare/accounts/${c.id}/check`)).data.connection.permissions.ok, true);
+  assert.ok(!JSON.stringify((await admin.get('/api/cloudflare/accounts')).data).includes('cf_full_token'), 'tokens are never returned');
+
+  assert.equal((await admin.post(`/api/stacks/${s.data.stack.id}/deploy`)).status, 202);
+  const ok = await settle();
+  assert.equal(ok.status, 'deployed', ok.log.join('\n'));
+  assert.equal(env.cloudflare.configs.get(t.id).ingress.find((x) => x.hostname === 'perm.example.com').service, 'http://cfperm-web-1:80');
+  assert.ok(env.cloudflare.dns.some((d) => d.name === 'perm.example.com'));
 });

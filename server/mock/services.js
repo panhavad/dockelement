@@ -730,19 +730,28 @@ export function createMockCloudflare() {
 
   const ok = (send, result, status = 200) => send(status, { success: true, errors: [], messages: [], result });
   const fail = (send, status, message) => send(status, { success: false, errors: [{ code: status, message }], result: null });
-  const guard = (headers, send) => {
-    const tokenOk = /^Bearer .{20,}$/.test(headers.authorization || '') && !/invalid/.test(headers.authorization);
-    if (!tokenOk) fail(send, 401, 'Invalid API Token');
-    return tokenOk;
+  // Tokens containing "readonly" lack every write permission, "nodns" lacks DNS edit (like real scoped API tokens).
+  const guard = (headers, send, write) => {
+    const auth = headers.authorization || '';
+    const tokenOk = /^Bearer .{20,}$/.test(auth) && !/invalid/.test(auth);
+    if (!tokenOk) {
+      fail(send, 401, 'Invalid API Token');
+      return false;
+    }
+    if (write && (/readonly/.test(auth) || (write === 'dns' && /nodns/.test(auth)))) {
+      send(403, { success: false, errors: [{ code: 10000, message: write === 'tunnel' ? 'PUT method not allowed for the api_token authentication scheme' : 'Authentication error' }], messages: [], result: null });
+      return false;
+    }
+    return true;
   };
   const routes = [
     ['GET', /^\/user\/tokens\/verify$/, ({ headers, send }) => guard(headers, send) && ok(send, { id: 'tok', status: 'active' })],
     ['GET', /^\/accounts$/, ({ headers, send }) => guard(headers, send) && ok(send, [{ id: accountId, name: 'Demo Account' }])],
     ['GET', /^\/zones$/, ({ headers, send }) => guard(headers, send) && ok(send, zones)],
     ['GET', /^\/accounts\/([^/]+)\/cfd_tunnel$/, ({ headers, send }) => guard(headers, send) && ok(send, [...tunnels.values()])],
-    ['POST', /^\/accounts\/([^/]+)\/cfd_tunnel$/, ({ headers, send, body }) => guard(headers, send) && ok(send, mkTunnel(body.name, false))],
+    ['POST', /^\/accounts\/([^/]+)\/cfd_tunnel$/, ({ headers, send, body }) => guard(headers, send, 'tunnel') && ok(send, mkTunnel(body.name, false))],
     ['DELETE', /^\/accounts\/([^/]+)\/cfd_tunnel\/([^/]+)$/, ({ headers, send, m }) => {
-      if (!guard(headers, send)) return;
+      if (!guard(headers, send, 'tunnel')) return;
       if (!tunnels.has(m[2])) return fail(send, 404, 'Tunnel not found');
       tunnels.delete(m[2]);
       ok(send, { id: m[2] });
@@ -754,7 +763,7 @@ export function createMockCloudflare() {
       ok(send, { tunnel_id: m[2], config: configs.get(m[2]) });
     }],
     ['PUT', /^\/accounts\/([^/]+)\/cfd_tunnel\/([^/]+)\/configurations$/, ({ headers, send, m, body }) => {
-      if (!guard(headers, send)) return;
+      if (!guard(headers, send, 'tunnel')) return;
       if (!tunnels.has(m[2])) return fail(send, 404, 'Tunnel not found');
       const ing = body.config.ingress || [];
       if (!ing.length || ing[ing.length - 1].hostname) return fail(send, 400, 'The last ingress rule must match all URLs');
@@ -763,20 +772,21 @@ export function createMockCloudflare() {
     }],
     ['GET', /^\/zones\/([^/]+)\/dns_records$/, ({ headers, send, m, q }) => guard(headers, send) && ok(send, dns.filter((r) => r.zone_id === m[1] && (!q.name || r.name === q.name)))],
     ['POST', /^\/zones\/([^/]+)\/dns_records$/, ({ headers, send, m, body }) => {
-      if (!guard(headers, send)) return;
+      if (!guard(headers, send, 'dns')) return;
+      if (!body || !body.type || !body.name || !body.content) return fail(send, 400, 'DNS record type, name and content are required.');
       const r = { id: crypto.randomUUID().replace(/-/g, ''), zone_id: m[1], ...body };
       dns.push(r);
       ok(send, r);
     }],
     ['PUT', /^\/zones\/([^/]+)\/dns_records\/([^/]+)$/, ({ headers, send, m, body }) => {
-      if (!guard(headers, send)) return;
+      if (!guard(headers, send, 'dns')) return;
       const r = dns.find((x) => x.id === m[2]);
       if (!r) return fail(send, 404, 'Record not found');
       Object.assign(r, body);
       ok(send, r);
     }],
     ['DELETE', /^\/zones\/([^/]+)\/dns_records\/([^/]+)$/, ({ headers, send, m }) => {
-      if (!guard(headers, send)) return;
+      if (!guard(headers, send, 'dns')) return;
       const i = dns.findIndex((x) => x.id === m[2]);
       if (i >= 0) dns.splice(i, 1);
       ok(send, { id: m[2] });
