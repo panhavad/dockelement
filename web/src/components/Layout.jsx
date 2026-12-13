@@ -243,7 +243,7 @@ function Sidebar({ path }) {
           <NavItem href="/app/volumes" icon={HardDrive} label="Volumes" active={is('/app/volumes')} disabled={!active} />
         </div>
         <div class="nav-group">
-          <div class="nav-group-title">Integrations</div>
+          <div class="nav-group-title" title="GitHub accounts, Cloudflare connections and tunnels are the same in every environment">Integrations · all environments</div>
           <Link href="/app/sources" class={`nav-item ${is('/app/sources') ? 'active' : ''} ${!active ? 'disabled' : ''}`} data-tour="nav-sources" title="Sources">
             <GitHubIcon size={17} />
             <span>Sources</span>

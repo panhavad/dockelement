@@ -63,9 +63,9 @@ export class EnvService {
     return this.edge(id).docker;
   }
 
-  /** Environment selected by the UI (header) or `?env=`; defaults to local. */
+  /** Environment from an explicit id, `?env=` or the UI's header (in that order); defaults to local. */
   idFromCtx(ctx, explicit) {
-    const id = String(explicit || ctx.req.headers[ENV_HEADER] || ctx.query.env || LOCAL_ENV);
+    const id = String(explicit || ctx.query.env || ctx.req.headers[ENV_HEADER] || LOCAL_ENV);
     if (!this.exists(id)) throw new HttpError(404, 'Environment not found.');
     return id;
   }

@@ -145,7 +145,7 @@ export function Sources() {
   return (
     <div class="page">
       <PageHead icon={GitHubIcon} title="Sources" actions={<Button variant="primary" icon={CirclePlus} onClick={() => setConnectOpen(true)}>Connect GitHub account</Button>} />
-      <Card title="GitHub accounts" icon={GitHubIcon} hint={`${list.length} connected`} bodyClass="">
+      <Card title="GitHub accounts" icon={GitHubIcon} hint={`${list.length} connected · shared by all environments`} bodyClass="">
         {list.length === 0 ? (
           <Empty icon={GitHubIcon} title={accounts.loading ? 'Loading...' : 'No GitHub account connected'}>
             Connect an account with your username and a personal access token to browse and deploy private repositories.

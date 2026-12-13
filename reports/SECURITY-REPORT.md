@@ -1,6 +1,6 @@
 # DockElement security report
 
-- Date: 2026-12-13T13:46:20.991Z
+- Date: 2026-12-13T14:11:21.225Z
 - Result: **PASS** (24/24 checks passed)
 
 | Area | Check | Result | Detail |
@@ -28,7 +28,7 @@
 | Deployment | Healthchecks follow the configured PORT | PASS |  |
 | Deployment | App listens on port 80 inside the container | PASS |  |
 | Deployment | Production image installs runtime dependencies only | PASS |  |
-| Security tests | Authentication, authorization, CSRF, rate limiting, 2FA, session, headers, cache, traversal, Docker allow-list, edge request signing | PASS | 58 passed, 0 failed |
+| Security tests | Authentication, authorization, CSRF, rate limiting, 2FA, session, headers, cache, traversal, Docker allow-list, edge request signing | PASS | 59 passed, 0 failed |
 
 ## Built-in protections verified by the tests
 

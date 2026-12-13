@@ -204,6 +204,31 @@ test('a cloudflared connector can be started on the edge host', async () => {
   assert.equal(c.Config.Labels['dockelement.tunnel'], t.id);
 });
 
+test('GitHub and Cloudflare data and tunnel connectors are the same from every environment', async () => {
+  // a connector started by hand on the local host: docker run ... cloudflared tunnel ... run --token <TOKEN>
+  const home = [...env.cloudflare.tunnels.values()].find((x) => x.name === 'home');
+  const token = Buffer.from(JSON.stringify({ a: env.cloudflare.accountId, t: home.id, s: 'secret' })).toString('base64');
+  const dockerUrl = env.app.cfg.dockerHost.replace('tcp://', 'http://');
+  const made = await fetch(`${dockerUrl}/containers/create?name=cloudflared`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ Image: 'cloudflare/cloudflared:latest', Cmd: ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--edge-ip-version', '4', 'run', '--token', token], HostConfig: { NetworkMode: 'tunnel_net' } }),
+  });
+  assert.equal(made.status, 201);
+
+  const views = [];
+  for (const headers of [{}, { 'X-DockElement-Env': edgeId }]) {
+    const get = async (p) => (await admin.req('GET', p, undefined, headers)).data;
+    views.push({ gh: await get('/api/github/accounts'), cf: await get('/api/cloudflare/accounts'), conn: await get('/api/cloudflare/connectors') });
+  }
+  assert.deepEqual(views[0], views[1], 'the selected environment does not change accounts, tunnels or connectors');
+  const { connectors } = views[0].conn;
+  const staging = [...env.cloudflare.tunnels.values()].find((x) => x.name === 'staging');
+  assert.ok(connectors.some((x) => x.envId === edgeId && x.tunnelId === staging.id && x.managed), 'connector on the edge host is listed');
+  assert.ok(connectors.some((x) => x.envId === 'local' && x.name === 'cloudflared' && x.tunnelId === home.id && !x.managed), 'manually started connector recognised from its token');
+  assert.ok(!JSON.stringify(views[0].conn).includes(token), 'tunnel tokens are never returned');
+});
+
 test('Cloudflare one-click setup creates tunnel, hostname and DNS for a new edge agent', async () => {
   const cf = (await admin.get('/api/cloudflare/accounts')).data.connections[0];
   const r = await admin.post('/api/environments', {

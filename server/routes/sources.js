@@ -6,6 +6,7 @@ import { cloudflareClient, cloudflaredCommand, validateCfId, validateHostname } 
 import { remoteHead, validateGitUrl, validateBranch } from '../lib/git.js';
 import { dockerErrorMessage } from '../lib/docker.js';
 import { getSettings } from '../lib/accounts.js';
+import { LOCAL_ENV } from '../lib/environments.js';
 
 export function registerSourceRoutes(router, svc) {
   const { store, cfg } = svc;
@@ -306,4 +307,64 @@ export function registerSourceRoutes(router, svc) {
     }
     return { containerId: created.data.Id, name, envId, assigned };
   });
+
+  /**
+   * cloudflared connectors on every environment, so the Tunnels page shows the
+   * same picture whichever environment is selected. Connectors started by
+   * DockElement carry a label; others (docker run ... --token, the edge agent's
+   * compose profile) are recognised from the tunnel ID inside their token.
+   */
+  router.get('/api/cloudflare/connectors', active, async () => {
+    const connectors = [];
+    const errors = [];
+    const envIds = [LOCAL_ENV, ...svc.envs.list.map((e) => e.id)];
+    await Promise.all(envIds.map(async (envId) => {
+      const envName = svc.envs.name(envId);
+      const env = svc.envs.find(envId);
+      if (env && env.status && env.status.lastCheck && !env.status.online) {
+        errors.push({ envId, envName, error: 'offline' });
+        return;
+      }
+      try {
+        const docker = svc.envs.docker(envId);
+        const r = await docker.request('GET', '/containers/json', { query: { all: 1 }, timeout: 8000 });
+        if (r.status !== 200) throw new Error(dockerErrorMessage(r));
+        for (const c of r.data) {
+          const labelled = (c.Labels || {})['dockelement.tunnel'];
+          let tunnelId = labelled || '';
+          if (!tunnelId && /cloudflared/i.test(c.Image || '')) {
+            tunnelId = tunnelIdFromToken(tokenFromArgs(c.Command));
+            if (!tunnelId) {
+              const ins = await docker.request('GET', `/containers/${encodeURIComponent(c.Id)}/json`, { timeout: 8000 }).catch(() => null);
+              const envToken = ((ins && ins.data && ins.data.Config && ins.data.Config.Env) || []).find((e) => e.startsWith('TUNNEL_TOKEN='));
+              tunnelId = tunnelIdFromToken(envToken ? envToken.slice('TUNNEL_TOKEN='.length) : '');
+            }
+          }
+          if (!tunnelId) continue;
+          connectors.push({ envId, envName, tunnelId, containerId: c.Id, name: String((c.Names || [])[0] || c.Id).replace(/^\//, ''), state: c.State, managed: !!labelled });
+        }
+      } catch (err) {
+        errors.push({ envId, envName, error: err.message });
+      }
+    }));
+    connectors.sort((a, b) => a.envName.localeCompare(b.envName) || a.name.localeCompare(b.name));
+    return { connectors, errors };
+  });
+}
+
+/** `... run --token <TOKEN>` / `--token=<TOKEN>` from a container command line. */
+function tokenFromArgs(command) {
+  const m = /--token(?:=|\s+)(\S+)/.exec(String(command || ''));
+  return m ? m[1] : '';
+}
+
+/** Tunnel tokens are base64 JSON: { a: accountTag, t: tunnelId, s: secret }. */
+export function tunnelIdFromToken(token) {
+  if (!token || token.length > 4096) return '';
+  try {
+    const t = JSON.parse(Buffer.from(token, 'base64').toString('utf8')).t;
+    return typeof t === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(t) ? t : '';
+  } catch {
+    return '';
+  }
 }
