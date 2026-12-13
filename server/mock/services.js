@@ -749,7 +749,7 @@ export function createMockCloudflare() {
   const routes = [
     ['GET', /^\/user\/tokens\/verify$/, ({ headers, send }) => guard(headers, send) && ok(send, { id: 'tok', status: 'active' })],
     ['GET', /^\/accounts$/, ({ headers, send }) => guard(headers, send) && ok(send, [{ id: accountId, name: 'Demo Account' }])],
-    ['GET', /^\/zones$/, ({ headers, send }) => guard(headers, send) && ok(send, zones)],
+    ['GET', /^\/zones$/, ({ headers, send, q }) => guard(headers, send) && ok(send, zones.filter((z) => !q.name || z.name === q.name))],
     ['GET', /^\/accounts\/([^/]+)\/cfd_tunnel$/, ({ headers, send }) => guard(headers, send) && ok(send, [...tunnels.values()])],
     ['POST', /^\/accounts\/([^/]+)\/cfd_tunnel$/, ({ headers, send, body }) => guard(headers, send, 'tunnel') && ok(send, mkTunnel(body.name, false))],
     ['DELETE', /^\/accounts\/([^/]+)\/cfd_tunnel\/([^/]+)$/, ({ headers, send, m }) => {

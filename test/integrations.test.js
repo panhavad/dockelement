@@ -62,8 +62,19 @@ test('Cloudflare: manual public hostname routes and connector container', async 
   assert.ok(put.data.routes.some((r) => r.hostname === 'grafana.example.com'));
   assert.ok(env.cloudflare.dns.some((d) => d.name === 'grafana.example.com'));
   assert.equal((await admin.put(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes`, { accountId: acc, hostname: 'x.example.com', service: 'javascript:alert(1)' })).status, 400);
-  const del = await admin.del(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes?accountId=${acc}&hostname=grafana.example.com&zoneId=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`);
+  const del = await admin.del(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes?accountId=${acc}&hostname=grafana.example.com`);
   assert.ok(!del.data.routes.some((r) => r.hostname === 'grafana.example.com'));
+  assert.equal(del.data.dnsRemoved, 1, 'the DNS record is removed with the hostname (zone found automatically)');
+  assert.ok(!env.cloudflare.dns.some((d) => d.name === 'grafana.example.com'));
+
+  // multi-level subdomain; a CNAME that now points to another tunnel is left alone
+  await admin.put(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes`, { accountId: acc, hostname: 'a.b.example.com', service: 'http://web:80', zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  await admin.put(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes`, { accountId: acc, hostname: 'moved.example.com', service: 'http://web:80', zoneId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  env.cloudflare.dns.find((d) => d.name === 'moved.example.com').content = 'other-tunnel.cfargotunnel.com';
+  assert.equal((await admin.del(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes?accountId=${acc}&hostname=a.b.example.com`)).data.dnsRemoved, 1);
+  assert.ok(!env.cloudflare.dns.some((d) => d.name === 'a.b.example.com'));
+  assert.equal((await admin.del(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/routes?accountId=${acc}&hostname=moved.example.com`)).data.dnsRemoved, 0);
+  assert.ok(env.cloudflare.dns.some((d) => d.name === 'moved.example.com'), 'records of other tunnels are kept');
 
   const conn = await admin.post(`/api/cloudflare/accounts/${c.id}/tunnels/${t.id}/connector`, { accountId: acc, tunnelName: 'home' });
   assert.equal(conn.status, 200);

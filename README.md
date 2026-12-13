@@ -398,6 +398,8 @@ flowchart TD
 | Zone | Zone: Read | listing your domains |
 | Account | Account Settings: Read (optional) | finding the account automatically |
 
+**Removing a public hostname** (on the Tunnels page or by changing/deleting a stack) also deletes its DNS record in Cloudflare. The domain is found automatically, and only a CNAME that still points to that tunnel is deleted, so a hostname that was moved to another tunnel keeps working.
+
 **"Authentication error" when deploying a stack or adding a hostname, while the tunnel list works:** the token can read but not write - usually *Cloudflare Tunnel* or *DNS* was granted as **Read**. DockElement checks the permissions when a token is connected (and on **Check permissions**), shows which ones are missing on the Tunnels page, and names the missing permission in deploy errors. Fix the token in Cloudflare (or create a new one) and click **Update token** on the connection: the token is replaced in place, so stacks and environments that use the connection stay linked. Write access is probed with requests Cloudflare must reject (a configuration for a tunnel that does not exist, an empty DNS record), so checking never changes anything.
 
 ### Docker resources
@@ -482,7 +484,7 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-13 14:22 UTC - **79/79 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-13 14:50 UTC - **79/79 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |

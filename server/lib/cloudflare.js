@@ -142,9 +142,25 @@ export function cloudflareClient(cfg, token) {
     },
     async removeDns(zoneId, hostname, tunnelId) {
       const existing = (await call('GET', `/zones/${zoneId}/dns_records?name=${encodeURIComponent(hostname)}`, null, PERMS.dnsEdit)).result || [];
+      let removed = 0;
       for (const r of existing) {
-        if (r.type === 'CNAME' && r.content === `${tunnelId}.cfargotunnel.com`) await call('DELETE', `/zones/${zoneId}/dns_records/${r.id}`, null, PERMS.dnsEdit);
+        if (r.type === 'CNAME' && r.content === `${tunnelId}.cfargotunnel.com`) {
+          await call('DELETE', `/zones/${zoneId}/dns_records/${r.id}`, null, PERMS.dnsEdit);
+          removed++;
+        }
       }
+      return removed;
+    },
+    /** The account's zone (domain) that contains `hostname`, most specific first; null if none. */
+    async zoneFor(accountId, hostname) {
+      const labels = String(hostname).toLowerCase().split('.');
+      for (let i = 0; i < labels.length - 1; i++) {
+        const name = labels.slice(i).join('.');
+        const q = `name=${encodeURIComponent(name)}${accountId ? `&account.id=${encodeURIComponent(accountId)}` : ''}`;
+        const found = ((await call('GET', `/zones?${q}`, null, PERMS.zoneRead)).result || []).find((z) => z.name === name);
+        if (found) return { id: found.id, name: found.name };
+      }
+      return null;
     },
     /**
      * Checks what the token may do without changing anything: write access is

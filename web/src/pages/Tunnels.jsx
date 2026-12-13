@@ -268,11 +268,12 @@ export function Tunnels() {
     }, `Connector started on ${env.name}`);
   };
   const removeRoute = async (r) => {
-    if (!(await confirmDialog({ title: `Remove ${r.hostname}?`, message: 'The ingress rule is removed from the tunnel.', danger: true, confirmText: 'Remove', confirmIcon: Trash2 }))) return;
+    if (!(await confirmDialog({ title: `Remove ${r.hostname}?`, message: `The public hostname is removed from the tunnel and its DNS record (CNAME ${r.hostname}) is deleted in Cloudflare.`, danger: true, confirmText: 'Remove', confirmIcon: Trash2 }))) return;
     await run(`r-${r.hostname}`, async () => {
-      await api.del(`/api/cloudflare/accounts/${conn.id}/tunnels/${routesFor.id}/routes?accountId=${acct}&hostname=${encodeURIComponent(r.hostname)}`);
+      const res = await api.del(`/api/cloudflare/accounts/${conn.id}/tunnels/${routesFor.id}/routes?accountId=${acct}&hostname=${encodeURIComponent(r.hostname)}`);
       routes.reload(true);
-    }, 'Route removed');
+      toast.success(res.dnsRemoved ? `${r.hostname} removed, DNS record deleted` : `${r.hostname} removed (no DNS record pointed to this tunnel)`);
+    });
   };
 
   return (

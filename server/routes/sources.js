@@ -258,9 +258,11 @@ export function registerSourceRoutes(router, svc) {
     const tunnelId = validateCfId(ctx.params.tunnelId, 'tunnel');
     const host = validateHostname(String(ctx.query.hostname || ''));
     await api.removeRoute(accountId, tunnelId, host);
-    if (ctx.query.zoneId) await api.removeDns(validateCfId(String(ctx.query.zoneId), 'zone'), host, tunnelId);
-    store.audit(ctx.user.username, 'tunnel.route_removed', host);
-    return { routes: await api.routes(accountId, tunnelId) };
+    // the public hostname's CNAME (only if it still points at this tunnel)
+    const zone = ctx.query.zoneId ? { id: validateCfId(String(ctx.query.zoneId), 'zone') } : await api.zoneFor(accountId, host);
+    const dnsRemoved = zone ? await api.removeDns(zone.id, host, tunnelId) : 0;
+    store.audit(ctx.user.username, 'tunnel.route_removed', `${host}${dnsRemoved ? ' (DNS record removed)' : ''}`);
+    return { routes: await api.routes(accountId, tunnelId), dnsRemoved };
   });
 
   /** Runs (or re-creates) a cloudflared connector container on the tunnel network. */

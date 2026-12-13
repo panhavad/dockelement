@@ -133,7 +133,8 @@ export class StackService {
     if (!tunnel || !tunnel.tunnelId || !tunnel.hostname) return;
     const cf = this.cloudflare(tunnel);
     await cf.removeRoute(tunnel.accountId, tunnel.tunnelId, tunnel.hostname);
-    if (tunnel.zoneId) await cf.removeDns(tunnel.zoneId, tunnel.hostname, tunnel.tunnelId);
+    const zoneId = tunnel.zoneId || ((await cf.zoneFor(tunnel.accountId, tunnel.hostname)) || {}).id;
+    if (zoneId) await cf.removeDns(zoneId, tunnel.hostname, tunnel.tunnelId);
   }
 
   lock(stack) {
