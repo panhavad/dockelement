@@ -719,7 +719,9 @@ export function createMockCloudflare() {
   const dns = [];
   const mkTunnel = (name, healthy = true) => {
     const id = crypto.randomUUID();
-    tunnels.set(id, { id, name, status: healthy ? 'healthy' : 'inactive', created_at: new Date().toISOString(), connections: healthy ? [{}, {}] : [], config_src: 'cloudflare' });
+    const clientId = crypto.randomUUID();
+    const openedAt = new Date(Date.now() - 3 * 3600000).toISOString();
+    tunnels.set(id, { id, name, status: healthy ? 'healthy' : 'inactive', created_at: new Date().toISOString(), connections: healthy ? [{ id: crypto.randomUUID(), client_id: clientId, client_version: '2026.11.1', origin_ip: '203.0.113.10', colo_name: 'NRT', opened_at: openedAt, is_pending_reconnect: false }, { id: crypto.randomUUID(), client_id: clientId, client_version: '2026.11.1', origin_ip: '203.0.113.10', colo_name: 'KIX', opened_at: openedAt, is_pending_reconnect: false }] : [], config_src: 'cloudflare' });
     configs.set(id, { ingress: [{ service: 'http_status:404' }] });
     return tunnels.get(id);
   };

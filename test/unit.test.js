@@ -6,7 +6,7 @@ import {
 import { demuxLogs, parseHost } from '../server/lib/docker.js';
 import { buildTunnelOverride, parseCompose, safeRelativePath, serviceContainerName } from '../server/lib/stacks.js';
 import { validateGitUrl, validateBranch } from '../server/lib/git.js';
-import { validateHostname } from '../server/lib/cloudflare.js';
+import { validateHostname, connectorsOf } from '../server/lib/cloudflare.js';
 import { splitImage } from '../server/routes/docker.js';
 import { composeFromInspect } from '../server/lib/compose-import.js';
 import crypto from 'node:crypto';
@@ -136,4 +136,14 @@ test('compose rebuilt from inspect data keeps host networking, shared network na
   assert.equal(doc.services.dl.network_mode, 'service:vpn');
   assert.deepEqual(doc.services.dl.depends_on, { vpn: { condition: 'service_healthy' } });
   assert.equal(doc.services.vpn.networks, undefined, 'default project network is implicit');
+});
+
+test('Cloudflare tunnel connections are grouped per connector', () => {
+  const conn = (client, colo, ip, at) => ({ id: crypto.randomUUID(), client_id: client, colo_name: colo, origin_ip: ip, client_version: '2026.11.1', opened_at: at });
+  const list = connectorsOf([conn('a', 'NRT', '1.1.1.1', '2026-12-13T02:00:00Z'), conn('a', 'KIX', '1.1.1.1', '2026-12-13T01:00:00Z'), conn('a', 'NRT', '1.1.1.1', '2026-12-13T03:00:00Z'), conn('b', 'SIN', '2.2.2.2', '2026-12-13T04:00:00Z')]);
+  assert.deepEqual(list.map((c) => [c.id, c.originIp, c.colos, c.connections, c.openedAt]), [
+    ['a', '1.1.1.1', ['NRT', 'KIX'], 3, '2026-12-13T01:00:00Z'],
+    ['b', '2.2.2.2', ['SIN'], 1, '2026-12-13T04:00:00Z'],
+  ]);
+  assert.deepEqual(connectorsOf(undefined), []);
 });

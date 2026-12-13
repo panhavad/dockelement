@@ -18,6 +18,23 @@ export const isPermissionDenied = (err) => !!err && (err.cfStatus === 401 || (er
  */
 export const cloudflaredCommand = (token) => ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--edge-ip-version', '4', 'run', '--token', token];
 
+/**
+ * Connectors (cloudflared instances) currently connected to a tunnel, as seen by
+ * Cloudflare. Each connector keeps several connections to edge data centers.
+ */
+export function connectorsOf(connections) {
+  const byClient = new Map();
+  for (const c of connections || []) {
+    const id = c.client_id || c.id || 'unknown';
+    const cur = byClient.get(id) || { id, version: c.client_version || '', originIp: c.origin_ip || '', colos: [], openedAt: c.opened_at || '', connections: 0 };
+    cur.connections++;
+    if (c.colo_name && !cur.colos.includes(c.colo_name)) cur.colos.push(c.colo_name);
+    if (c.opened_at && (!cur.openedAt || c.opened_at < cur.openedAt)) cur.openedAt = c.opened_at;
+    byClient.set(id, cur);
+  }
+  return [...byClient.values()];
+}
+
 export function cloudflareClient(cfg, token) {
   async function call(method, apiPath, body, need) {
     let res;
@@ -71,6 +88,7 @@ export function cloudflareClient(cfg, token) {
         status: t.status,
         createdAt: t.created_at,
         connections: (t.connections || []).length,
+        connectors: connectorsOf(t.connections),
         remoteConfig: !!t.remote_config || t.config_src === 'cloudflare',
       }));
     },

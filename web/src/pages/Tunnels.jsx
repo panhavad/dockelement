@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Cloud, KeyRound, Tag, Trash2, CirclePlus, Plug, Waypoints, Route, Globe, Play, RefreshCw, Container, Info, ExternalLink, Server, Layers, Hash, RadioTower, ShieldCheck, TriangleAlert, CircleCheck, CircleX } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, useApp, appStore, currentEnv, toast, setEnv, loadEnvironments } from '../state.js';
-import { Link, navigate } from '../router.jsx';
+import { useApi, useAction, useApp, appStore, currentEnv, toast, loadEnvironments } from '../state.js';
+import { Link } from '../router.jsx';
 import { Card, Badge, Button, IconButton, Empty, Modal, Field, Input, PasswordInput, Select, Alert, confirmDialog, Spinner } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { timeAgo, containerName } from '../util.js';
@@ -128,27 +128,25 @@ function ConnectModal({ onClose, onDone }) {
 }
 
 /** Picks the environment a tunnel connector runs on (defaults to the one the tunnel is assigned to). */
-function RunConnectorModal({ tunnel, network, connectors, onClose, onRun, busy }) {
+function RunConnectorModal({ tunnel, network, onClose, onRun, busy }) {
   const envs = appStore.get().environments || [];
   const assigned = envs.find((e) => e.assignedTunnel && e.assignedTunnel.tunnelId === tunnel.id);
   const [envId, setEnvId] = useState((assigned || currentEnv(appStore.get())).id);
-  const existing = connectors.filter((c) => c.tunnelId === tunnel.id && c.envId === envId);
   return (
     <Modal title={`Run connector for ${tunnel.name}`} icon={Play} onClose={onClose} footer={<><Button variant="outline" onClick={onClose}>Cancel</Button><Button variant="primary" icon={Play} loading={busy} onClick={() => onRun(envId)}>Run connector</Button></>}>
       <Field label="Environment" help={`cloudflared runs on the "${network}" network of that host and serves the stacks published there.`}>
         <Select icon={RadioTower} value={envId} onChange={setEnvId} options={envs.map((e) => ({ value: e.id, label: `${e.name}${e.assignedTunnel && e.assignedTunnel.tunnelId === tunnel.id ? ' (tunnel assigned here)' : ''}${e.status && e.status.online === false ? ' - offline' : ''}` }))} />
       </Field>
       <div class="small text-2">
-        Runs <code>cloudflare/cloudflared:latest tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 run --token &lt;TOKEN&gt;</code> with restart policy <code>unless-stopped</code>.
-        {existing.length > 0 && <> The existing connector <b>{existing.map((c) => c.name).join(', ')}</b> on this environment is {existing.some((c) => c.managed) ? 'replaced' : 'left as is (not started by DockElement)'}.</>}
+        Runs <code>cloudflare/cloudflared:latest tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 run --token &lt;TOKEN&gt;</code> with restart policy <code>unless-stopped</code>. A connector DockElement started earlier for this tunnel on that host is replaced.
       </div>
     </Modal>
   );
 }
 
-function RouteModal({ conn, accountId, tunnel, onClose, onDone, envId, network }) {
-  const envName = ((appStore.get().environments || []).find((e) => e.id === envId) || {}).name || envId;
-  const all = useApi(`/api/docker/containers/json?all=1&env=${encodeURIComponent(envId)}`);
+function RouteModal({ conn, accountId, tunnel, onClose, onDone, env, network }) {
+  const all = useApi(env ? `/api/docker/containers/json?all=1&env=${encodeURIComponent(env.id)}` : null);
+  const envName = env ? env.name : '';
   const containers = (all.data || []).filter((c) => c.State === 'running' && Object.keys((c.NetworkSettings && c.NetworkSettings.Networks) || {}).includes(network) && !/cloudflared/i.test(c.Image || '') && !(c.Labels || {})['dockelement.tunnel']);
   const zones = useApi(`/api/cloudflare/accounts/${conn.id}/zones?accountId=${accountId}`);
   const [f, setF] = useState({ subdomain: '', zoneId: '', service: 'http://' });
@@ -221,26 +219,14 @@ export function Tunnels() {
   const acct = accountId || (conn && conn.accounts[0] && conn.accounts[0].id) || '';
   const tunnels = useApi(conn && acct ? `/api/cloudflare/accounts/${conn.id}/tunnels?accountId=${acct}` : null, { interval: 30000 });
   const routes = useApi(conn && acct && routesFor ? `/api/cloudflare/accounts/${conn.id}/tunnels/${routesFor.id}/routes?accountId=${acct}` : null);
-  const connectors = useApi('/api/cloudflare/connectors', { interval: 30000 });
   const stacks = useApi('/api/stacks');
   const settings = { tunnelNetwork: (authState && authState.tunnelNetwork) || 'tunnel_net' };
   const [running, setRunning] = useState(null);
-  useRefresh(() => [conns, tunnels, routes, connectors].forEach((x) => x.reload(true)));
+  useRefresh(() => [conns, tunnels, routes].forEach((x) => x.reload(true)));
 
-  const connectorList = (connectors.data && connectors.data.connectors) || [];
-  const connectorsFor = (t) => connectorList.filter((c) => c.tunnelId === t.id);
   const stacksFor = (t) => ((stacks.data && stacks.data.stacks) || []).filter((s) => s.tunnel && s.tunnel.tunnelId === t.id);
-  // hostnames of a tunnel point at containers on the host its connector runs on
-  const routeEnv = (t) => {
-    const envs = appStore.get().environments || [];
-    const c = connectorsFor(t).find((x) => x.state === 'running') || connectorsFor(t)[0];
-    const assigned = envs.find((e) => e.assignedTunnel && e.assignedTunnel.tunnelId === t.id);
-    return (c && c.envId) || (assigned && assigned.id) || currentEnv(appStore.get()).id;
-  };
-  const openContainer = (c) => {
-    if (c.envId !== appStore.get().envId) setEnv(c.envId);
-    navigate(`/app/containers/${c.containerId}`);
-  };
+  // environment the tunnel serves (system setting), used to suggest container names for hostnames
+  const assignedEnv = (t) => (appStore.get().environments || []).find((e) => e.assignedTunnel && e.assignedTunnel.tunnelId === t.id);
 
   const checkConn = (c) =>
     run(`chk-${c.id}`, async () => {
@@ -277,7 +263,6 @@ export function Tunnels() {
     return run(`conn-${t.id}`, async () => {
       await api.post(`/api/cloudflare/accounts/${conn.id}/tunnels/${t.id}/connector`, { accountId: acct, tunnelName: t.name, envId });
       setRunning(null);
-      connectors.reload(true);
       loadEnvironments();
       setTimeout(() => tunnels.reload(true), 3000);
     }, `Connector started on ${env.name}`);
@@ -380,8 +365,8 @@ export function Tunnels() {
                   <tr><td colSpan={6}><Empty icon={Waypoints} title="No tunnels yet">Create a tunnel, run its connector, then link stacks to it.</Empty></td></tr>
                 ) : (
                   tunnels.data.tunnels.map((t) => {
-                    const cns = connectorsFor(t);
                     const ls = stacksFor(t);
+                    const cns = t.connectors || [];
                     return (
                       <tr key={t.id} class={routesFor && routesFor.id === t.id ? 'selected' : ''}>
                         <td class="name-cell">{t.name}<small class="mono">{t.id}</small></td>
@@ -390,15 +375,16 @@ export function Tunnels() {
                           {cns.length ? (
                             <span class="stack-v" style={{ gap: 3 }}>
                               {cns.map((c) => (
-                                <a key={`${c.envId}${c.containerId}`} href={`/app/containers/${c.containerId}`} class="row small" style={{ gap: 4, flexWrap: 'nowrap' }} title={c.managed ? 'Started by DockElement' : 'Started outside DockElement (recognised from its tunnel token)'} onClick={(e) => { e.preventDefault(); openContainer(c); }}>
-                                  <span class={`dot ${c.state === 'running' ? 'green' : 'red'}`} />
-                                  {c.name}
-                                  <Badge plain><RadioTower size={11} /> {c.envName}</Badge>
-                                </a>
+                                <span key={c.id} class="row small" style={{ gap: 6, flexWrap: 'wrap' }} title={`Connector ${c.id}${c.openedAt ? ` · connected since ${new Date(c.openedAt).toLocaleString()}` : ''}`}>
+                                  <span class="dot green" />
+                                  <span class="mono">{c.originIp || 'connected'}</span>
+                                  {c.colos.length > 0 && <Badge plain>{c.colos.join(', ')}</Badge>}
+                                  {c.version && <span class="muted">v{c.version}</span>}
+                                </span>
                               ))}
                             </span>
                           ) : (
-                            <span class="muted small">{connectors.loading && !connectors.data ? 'Checking...' : 'No connector found'}</span>
+                            <span class="muted small">No connector connected</span>
                           )}
                         </td>
                         <td>
@@ -454,7 +440,7 @@ export function Tunnels() {
         <div class="text-2 small" style={{ lineHeight: 1.7 }}>
           1. Connect Cloudflare and create a tunnel (or use an existing one). 2. Click <b>Run connector</b> and pick the environment: <code>cloudflared</code> starts on the <code>{settings.tunnelNetwork}</code> network of that host.
           3. In a stack, enable <b>Publish with Cloudflare Tunnel</b> and pick the tunnel, service, port and hostname. On deploy DockElement attaches the service to <code>{settings.tunnelNetwork}</code>, adds the ingress rule and creates a proxied DNS record, so the URL works right away.
-          Cloudflare connections, tunnels and hostnames are shared by all environments; the connector column lists the connectors found on every environment.
+          Cloudflare connections, tunnels, hostnames and the connector status above come from Cloudflare and are the same for the whole system, whichever environment is selected.
         </div>
       </Card>
 
@@ -467,8 +453,8 @@ export function Tunnels() {
           </Field>
         </Modal>
       )}
-      {routeOpen && conn && routesFor && <RouteModal conn={conn} accountId={acct} tunnel={routesFor} envId={routeEnv(routesFor)} network={settings.tunnelNetwork} onClose={() => setRouteOpen(false)} onDone={() => { setRouteOpen(false); routes.reload(true); }} />}
-      {running && <RunConnectorModal tunnel={running} network={settings.tunnelNetwork} connectors={connectorList} busy={busy === `conn-${running.id}`} onClose={() => setRunning(null)} onRun={(envId) => runConnector(running, envId)} />}
+      {routeOpen && conn && routesFor && <RouteModal conn={conn} accountId={acct} tunnel={routesFor} env={assignedEnv(routesFor)} network={settings.tunnelNetwork} onClose={() => setRouteOpen(false)} onDone={() => { setRouteOpen(false); routes.reload(true); }} />}
+      {running && <RunConnectorModal tunnel={running} network={settings.tunnelNetwork} busy={busy === `conn-${running.id}`} onClose={() => setRunning(null)} onRun={(envId) => runConnector(running, envId)} />}
     </div>
   );
 }
