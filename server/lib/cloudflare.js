@@ -12,6 +12,12 @@ export const PERMS = {
 /** True when Cloudflare refused the token for this call (as opposed to a bad request or missing resource). */
 export const isPermissionDenied = (err) => !!err && (err.cfStatus === 401 || (err.cfCodes || []).some((c) => c === 10000 || c === 9109));
 
+/**
+ * cloudflared connector arguments: HTTP/2 over IPv4 to the Cloudflare edge,
+ * which also works on networks that block QUIC (UDP 7844) or lack IPv6.
+ */
+export const cloudflaredCommand = (token) => ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--edge-ip-version', '4', 'run', '--token', token];
+
 export function cloudflareClient(cfg, token) {
   async function call(method, apiPath, body, need) {
     let res;

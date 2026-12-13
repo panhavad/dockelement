@@ -2,7 +2,7 @@ import { HttpError, badRequest, notFound, forbidden } from '../lib/http.js';
 import { active } from '../lib/accounts.js';
 import { newId } from '../lib/security.js';
 import { githubClient, validateRepoName } from '../lib/github.js';
-import { cloudflareClient, validateCfId, validateHostname } from '../lib/cloudflare.js';
+import { cloudflareClient, cloudflaredCommand, validateCfId, validateHostname } from '../lib/cloudflare.js';
 import { remoteHead, validateGitUrl, validateBranch } from '../lib/git.js';
 import { dockerErrorMessage } from '../lib/docker.js';
 import { getSettings } from '../lib/accounts.js';
@@ -283,8 +283,8 @@ export function registerSourceRoutes(router, svc) {
     const image = 'cloudflare/cloudflared:latest';
     const body = {
       Image: image,
-      Cmd: ['tunnel', '--no-autoupdate', 'run'],
-      Env: [`TUNNEL_TOKEN=${token}`],
+      // docker run ... cloudflare/cloudflared:latest tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 run --token <TOKEN>
+      Cmd: cloudflaredCommand(token),
       Labels: { 'dockelement.tunnel': tunnelId, 'dockelement.managed': 'true' },
       HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, NetworkMode: network },
     };

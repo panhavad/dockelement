@@ -69,8 +69,9 @@ test('Cloudflare: manual public hostname routes and connector container', async 
   assert.equal(conn.status, 200);
   const inspect = (await admin.get(`/api/docker/containers/${conn.data.containerId}/json`)).data;
   assert.equal(inspect.Config.Labels['dockelement.tunnel'], t.id);
-  assert.deepEqual(inspect.Config.Cmd, ['tunnel', '--no-autoupdate', 'run']);
-  assert.ok(inspect.Config.Env.some((e) => e.startsWith('TUNNEL_TOKEN=')));
+  assert.deepEqual(inspect.Config.Cmd.slice(0, -1), ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--edge-ip-version', '4', 'run', '--token']);
+  assert.ok(inspect.Config.Cmd.at(-1).length > 10, 'tunnel token passed with --token');
+  assert.equal(inspect.HostConfig.RestartPolicy.Name, 'unless-stopped');
   assert.ok(Object.keys(inspect.NetworkSettings.Networks).includes('tunnel_net'));
 });
 

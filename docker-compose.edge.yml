@@ -33,9 +33,8 @@ services:
     profiles: ["tunnel"]
     container_name: dockelement-edge-tunnel
     restart: unless-stopped
-    command: ["tunnel", "--no-autoupdate", "run"]
-    environment:
-      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
+    # same as: docker run ... cloudflare/cloudflared:latest tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 run --token <TOKEN>
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--edge-ip-version", "4", "run", "--token", "${TUNNEL_TOKEN:-}"]
     networks:
       - tunnel_net
 
