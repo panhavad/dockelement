@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks';
 import { Package, CloudDownload, Trash2, Eraser, RefreshCw, Box } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, toast } from '../state.js';
-import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, confirmDialog } from '../components/ui.jsx';
+import { useApi, useAction, toast, runBulk } from '../state.js';
+import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, confirmDialog, BulkBar } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { formatBytes, timeAgo, shortId } from '../util.js';
 
@@ -51,7 +51,19 @@ function PullModal({ onClose, onDone }) {
   );
 }
 
+/** Pulls an image through a background job and resolves when it finished. */
+async function pullAndWait(image) {
+  const { jobId } = await api.post('/api/docker/images/pull', { image });
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const j = await api.get(`/api/jobs/${jobId}`);
+    if (j.status === 'done') return;
+    if (j.status !== 'running') throw new Error(j.error || 'pull failed');
+  }
+}
+
 export function Images() {
+  const [selected, setSelected] = useState(new Set());
   const images = useApi('/api/docker/images/json', { interval: 15000 });
   const [q, setQ] = useState('');
   const [pullOpen, setPullOpen] = useState(false);
@@ -75,6 +87,22 @@ export function Images() {
     });
   };
   const total = (images.data || []).reduce((a, i) => a + (i.Size || 0), 0);
+  const picked = (images.data || []).filter((i) => selected.has(i.Id));
+  const label = (i) => (i.RepoTags || [])[0] || shortId(i.Id);
+  const bulkRemove = async () => {
+    const ok = await confirmDialog({ title: `Remove ${picked.length} image(s)?`, message: picked.map(label).join(', '), danger: true, confirmText: 'Remove', confirmIcon: Trash2, checkbox: 'Force removal (untag even if used)' });
+    if (!ok) return;
+    await run('bulk', () => runBulk(picked, (i) => api.del(`/api/docker/images/${encodeURIComponent(i.Id)}${ok.checked ? '?force=true' : ''}`), { done: 'Images removed', name: label }));
+    setSelected(new Set());
+    images.reload(true);
+  };
+  const bulkPull = async () => {
+    const tags = [...new Set(picked.flatMap((i) => (i.RepoTags || []).filter((t) => t !== '<none>:<none>')))];
+    if (!tags.length) return toast.error('The selected images have no tags to pull.');
+    await run('bulk', () => runBulk(tags, pullAndWait, { done: 'Images updated' }));
+    setSelected(new Set());
+    images.reload(true);
+  };
   return (
     <div class="page">
       <PageHead
@@ -94,11 +122,18 @@ export function Images() {
           </div>
           <span class="small text-2">{(images.data || []).length} images · {formatBytes(total)}</span>
           <span class="spacer" />
+          <BulkBar count={picked.length} onClear={() => setSelected(new Set())}>
+            <Button size="sm" icon={CloudDownload} loading={busy === 'bulk'} onClick={bulkPull}>Pull latest</Button>
+            <Button size="sm" variant="danger" icon={Trash2} disabled={!!busy} onClick={bulkRemove}>Remove</Button>
+          </BulkBar>
           <IconButton icon={RefreshCw} title="Refresh" onClick={() => images.reload()} />
         </div>
         <DataTable
           rows={rows}
           rowKey={(i) => i.Id}
+          selectable
+          selected={selected}
+          onSelect={setSelected}
           initialSort={{ key: 'tag', dir: 1 }}
           columns={[
             { key: 'tag', label: 'Tags', sort: (i) => (i.RepoTags || [])[0] || '~', render: (i) => <span class="name-cell">{(i.RepoTags || []).length ? i.RepoTags.join(', ') : <span class="muted">&lt;none&gt;</span>}<small class="mono">{shortId(i.Id)}</small></span> },

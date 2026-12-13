@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks';
 import { Network, CirclePlus, Trash2, RefreshCw, Tag, Route, Hash, Cable, Lock } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, toast } from '../state.js';
-import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, Select, Switch, confirmDialog } from '../components/ui.jsx';
+import { useApi, useAction, toast, runBulk } from '../state.js';
+import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, Select, Switch, confirmDialog, BulkBar } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { shortId, timeAgo } from '../util.js';
 
@@ -60,7 +60,15 @@ export function Networks() {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [busy, run] = useAction();
+  const [selected, setSelected] = useState(new Set());
   useRefresh(() => nets.reload(true));
+  const picked = (nets.data || []).filter((n) => selected.has(n.Id) && !BUILTIN.includes(n.Name));
+  const bulkRemove = async () => {
+    if (!(await confirmDialog({ title: `Remove ${picked.length} network(s)?`, message: `${picked.map((n) => n.Name).join(', ')}. Networks with connected containers cannot be removed.`, danger: true, confirmText: 'Remove', confirmIcon: Trash2 }))) return;
+    await run('bulk', () => runBulk(picked, (n) => api.del(`/api/docker/networks/${n.Id}`), { done: 'Networks removed', name: (n) => n.Name }));
+    setSelected(new Set());
+    nets.reload(true);
+  };
   const rows = (nets.data || []).filter((n) => !q || n.Name.toLowerCase().includes(q.toLowerCase()));
   const remove = async (n) => {
     if (!(await confirmDialog({ title: `Remove network ${n.Name}?`, message: 'Networks with connected containers cannot be removed.', danger: true, confirmText: 'Remove', confirmIcon: Trash2 }))) return;
@@ -78,11 +86,18 @@ export function Networks() {
             <SearchInput value={q} onInput={setQ} placeholder="Search networks" />
           </div>
           <span class="spacer" />
+          <BulkBar count={picked.length} onClear={() => setSelected(new Set())}>
+            <Button size="sm" variant="danger" icon={Trash2} loading={busy === 'bulk'} onClick={bulkRemove}>Remove</Button>
+          </BulkBar>
           <IconButton icon={RefreshCw} title="Refresh" onClick={() => nets.reload()} />
         </div>
         <DataTable
           rows={rows}
           rowKey={(n) => n.Id}
+          selectable
+          selected={selected}
+          onSelect={setSelected}
+          canSelect={(n) => !BUILTIN.includes(n.Name)}
           initialSort={{ key: 'Name', dir: 1 }}
           columns={[
             { key: 'Name', label: 'Name', render: (n) => <span class="name-cell">{n.Name}<small class="mono">{shortId(n.Id)}</small></span> },

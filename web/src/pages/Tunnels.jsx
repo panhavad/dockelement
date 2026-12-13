@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Cloud, KeyRound, Tag, Trash2, CirclePlus, Plug, Waypoints, Route, Globe, Play, RefreshCw, Container, Info, ExternalLink, Server, Layers, Hash, RadioTower, ShieldCheck, TriangleAlert, CircleCheck, CircleX } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, useApp, appStore, currentEnv, toast, loadEnvironments } from '../state.js';
+import { useApi, useAction, useApp, appStore, currentEnv, toast, loadEnvironments, runBulk } from '../state.js';
 import { Link } from '../router.jsx';
-import { Card, Badge, Button, IconButton, Empty, Modal, Field, Input, PasswordInput, Select, Alert, confirmDialog, Spinner } from '../components/ui.jsx';
+import { Card, Badge, Button, IconButton, Empty, Modal, Field, Input, PasswordInput, Select, Alert, confirmDialog, Spinner, DataTable, BulkBar } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { timeAgo, containerName } from '../util.js';
 
@@ -222,8 +222,12 @@ export function Tunnels() {
   const stacks = useApi('/api/stacks');
   const settings = { tunnelNetwork: (authState && authState.tunnelNetwork) || 'tunnel_net' };
   const [running, setRunning] = useState(null);
+  const [pickedTunnels, setPickedTunnels] = useState(new Set());
+  const [pickedRoutes, setPickedRoutes] = useState(new Set());
+  useEffect(() => setPickedRoutes(new Set()), [routesFor && routesFor.id]);
   useRefresh(() => [conns, tunnels, routes].forEach((x) => x.reload(true)));
 
+  const stackOfRoute = (r) => ((stacks.data && stacks.data.stacks) || []).find((x) => x.tunnel && x.tunnel.hostname === r.hostname);
   const stacksFor = (t) => ((stacks.data && stacks.data.stacks) || []).filter((s) => s.tunnel && s.tunnel.tunnelId === t.id);
   // environment the tunnel serves (system setting), used to suggest container names for hostnames
   const assignedEnv = (t) => (appStore.get().environments || []).find((e) => e.assignedTunnel && e.assignedTunnel.tunnelId === t.id);
@@ -273,6 +277,27 @@ export function Tunnels() {
       const res = await api.del(`/api/cloudflare/accounts/${conn.id}/tunnels/${routesFor.id}/routes?accountId=${acct}&hostname=${encodeURIComponent(r.hostname)}`);
       routes.reload(true);
       toast.success(res.dnsRemoved ? `${r.hostname} removed, DNS record deleted` : `${r.hostname} removed (no DNS record pointed to this tunnel)`);
+    });
+  };
+
+  const tunnelsPicked = ((tunnels.data && tunnels.data.tunnels) || []).filter((t) => pickedTunnels.has(t.id));
+  const routesPicked = ((routes.data && routes.data.routes) || []).filter((r) => pickedRoutes.has(r.hostname) && !stackOfRoute(r));
+  const bulkDeleteTunnels = async () => {
+    const live = tunnelsPicked.filter((t) => (t.connectors || []).length);
+    if (!(await confirmDialog({ title: `Delete ${tunnelsPicked.length} tunnel(s)?`, message: `${tunnelsPicked.map((t) => t.name).join(', ')} are deleted in Cloudflare; public hostnames on them stop working.${live.length ? ` ${live.length} still has a connector connected - stop it first or the delete may fail.` : ''}`, danger: true, confirmText: 'Delete tunnels', confirmIcon: Trash2 }))) return;
+    await run('bulk-tunnels', async () => {
+      await runBulk(tunnelsPicked, (t) => api.del(`/api/cloudflare/accounts/${conn.id}/tunnels/${t.id}?accountId=${acct}`), { done: 'Tunnels deleted', name: (t) => t.name });
+      if (routesFor && pickedTunnels.has(routesFor.id)) setRoutesFor(null);
+      setPickedTunnels(new Set());
+      tunnels.reload(true);
+    });
+  };
+  const bulkRemoveRoutes = async () => {
+    if (!(await confirmDialog({ title: `Remove ${routesPicked.length} hostname(s)?`, message: `${routesPicked.map((r) => r.hostname).join(', ')} are removed from the tunnel and their DNS records are deleted in Cloudflare.`, danger: true, confirmText: 'Remove', confirmIcon: Trash2 }))) return;
+    await run('bulk-routes', async () => {
+      await runBulk(routesPicked, (r) => api.del(`/api/cloudflare/accounts/${conn.id}/tunnels/${routesFor.id}/routes?accountId=${acct}&hostname=${encodeURIComponent(r.hostname)}`), { done: 'Hostnames and DNS records removed', name: (r) => r.hostname });
+      setPickedRoutes(new Set());
+      routes.reload(true);
     });
   };
 
@@ -340,100 +365,107 @@ export function Tunnels() {
                   <Select size="sm" icon={Cloud} value={acct} onChange={(v) => { setAccountId(v); setRoutesFor(null); }} options={conn.accounts.map((a) => ({ value: a.id, label: a.name }))} />
                 </div>
               )}
+              <BulkBar count={tunnelsPicked.length} onClear={() => setPickedTunnels(new Set())}>
+                <Button size="sm" variant="danger" icon={Trash2} loading={busy === 'bulk-tunnels'} onClick={bulkDeleteTunnels}>Delete</Button>
+              </BulkBar>
               <IconButton icon={RefreshCw} title="Refresh" onClick={() => tunnels.reload()} />
               <Button size="sm" variant="soft" icon={CirclePlus} onClick={() => setCreateOpen(true)}>Create tunnel</Button>
             </>
           }
         >
-          <div class="table-wrap">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Status</th>
-                  <th>Connector</th>
-                  <th>Linked</th>
-                  <th>Created</th>
-                  <th class="actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {tunnels.loading && !tunnels.data ? (
-                  <tr><td colSpan={6}><Empty icon={Waypoints} title="Loading tunnels..."><Spinner /></Empty></td></tr>
-                ) : tunnels.error ? (
-                  <tr><td colSpan={6}><Alert type="danger">{tunnels.error.message}</Alert></td></tr>
-                ) : !(tunnels.data && tunnels.data.tunnels.length) ? (
-                  <tr><td colSpan={6}><Empty icon={Waypoints} title="No tunnels yet">Create a tunnel, run its connector, then link stacks to it.</Empty></td></tr>
-                ) : (
-                  tunnels.data.tunnels.map((t) => {
+          {tunnels.error ? (
+            <div style={{ padding: 12 }}><Alert type="danger">{tunnels.error.message}</Alert></div>
+          ) : (
+            <DataTable
+              rows={(tunnels.data && tunnels.data.tunnels) || []}
+              rowKey={(t) => t.id}
+              selectable
+              selected={pickedTunnels}
+              onSelect={setPickedTunnels}
+              initialSort={{ key: 'name', dir: 1 }}
+              rowClass={(t) => (routesFor && routesFor.id === t.id ? 'selected' : '')}
+              empty={tunnels.loading ? <Empty icon={Waypoints} title="Loading tunnels..."><Spinner /></Empty> : <Empty icon={Waypoints} title="No tunnels yet">Create a tunnel, run its connector, then link stacks to it.</Empty>}
+              columns={[
+                { key: 'name', label: 'Name', render: (t) => <span class="name-cell">{t.name}<small class="mono">{t.id}</small></span> },
+                { key: 'status', label: 'Status', render: (t) => <span><Badge color={STATUS_COLOR[t.status] || ''}>{t.status}</Badge> <span class="small muted">{t.connections} conn.</span></span> },
+                {
+                  key: 'connector',
+                  label: 'Connector',
+                  sort: (t) => (t.connectors || []).length,
+                  render: (t) => ((t.connectors || []).length ? (
+                    <span class="stack-v" style={{ gap: 3 }}>
+                      {t.connectors.map((cn) => (
+                        <span key={cn.id} class="row small" style={{ gap: 6, flexWrap: 'wrap' }} title={`Connector ${cn.id}${cn.openedAt ? ` ? connected since ${new Date(cn.openedAt).toLocaleString()}` : ''}`}>
+                          <span class="dot green" />
+                          <span class="mono">{cn.originIp || 'connected'}</span>
+                          {cn.colos.length > 0 && <Badge plain>{cn.colos.join(', ')}</Badge>}
+                          {cn.version && <span class="muted">v{cn.version}</span>}
+                        </span>
+                      ))}
+                    </span>
+                  ) : <span class="muted small">No connector connected</span>),
+                },
+                {
+                  key: 'linked',
+                  label: 'Linked',
+                  sort: (t) => stacksFor(t).length,
+                  render: (t) => {
+                    const envs = (appStore.get().environments || []).filter((x) => x.tunnel && x.tunnel.tunnelId === t.id);
                     const ls = stacksFor(t);
-                    const cns = t.connectors || [];
+                    if (!envs.length && !ls.length) return <span class="muted small">-</span>;
                     return (
-                      <tr key={t.id} class={routesFor && routesFor.id === t.id ? 'selected' : ''}>
-                        <td class="name-cell">{t.name}<small class="mono">{t.id}</small></td>
-                        <td><Badge color={STATUS_COLOR[t.status] || ''}>{t.status}</Badge> <span class="small muted">{t.connections} conn.</span></td>
-                        <td>
-                          {cns.length ? (
-                            <span class="stack-v" style={{ gap: 3 }}>
-                              {cns.map((c) => (
-                                <span key={c.id} class="row small" style={{ gap: 6, flexWrap: 'wrap' }} title={`Connector ${c.id}${c.openedAt ? ` · connected since ${new Date(c.openedAt).toLocaleString()}` : ''}`}>
-                                  <span class="dot green" />
-                                  <span class="mono">{c.originIp || 'connected'}</span>
-                                  {c.colos.length > 0 && <Badge plain>{c.colos.join(', ')}</Badge>}
-                                  {c.version && <span class="muted">v{c.version}</span>}
-                                </span>
-                              ))}
-                            </span>
-                          ) : (
-                            <span class="muted small">No connector connected</span>
-                          )}
-                        </td>
-                        <td>
-                          {(appStore.get().environments || []).filter((x) => x.tunnel && x.tunnel.tunnelId === t.id).map((x) => <Link key={x.id} href="/app/environments" class="chip primary" style={{ marginRight: 4, textDecoration: 'none' }}><RadioTower size={12} />{x.name}</Link>)}
-                          {ls.length ? ls.map((s) => <Link key={s.id} href={`/app/stacks/${s.id}`} class="chip" style={{ marginRight: 4, textDecoration: 'none' }}><Layers size={12} />{s.name}</Link>) : !(appStore.get().environments || []).some((x) => x.tunnel && x.tunnel.tunnelId === t.id) && <span class="muted small">-</span>}
-                        </td>
-                        <td class="small text-2">{timeAgo(t.createdAt)}</td>
-                        <td class="actions">
-                          <Button size="sm" variant={routesFor && routesFor.id === t.id ? 'soft' : 'plain'} icon={Route} onClick={() => setRoutesFor(routesFor && routesFor.id === t.id ? null : t)}>Hostnames</Button>
-                          <IconButton size="sm" variant="success" icon={Play} title="Run connector" loading={busy === `conn-${t.id}`} onClick={() => setRunning(t)} />
-                          <IconButton size="sm" variant="danger" icon={Trash2} title="Delete tunnel" loading={busy === `del-${t.id}`} onClick={() => deleteTunnel(t)} />
-                        </td>
-                      </tr>
+                      <span>
+                        {envs.map((x) => <Link key={x.id} href="/app/environments" class="chip primary" style={{ marginRight: 4, textDecoration: 'none' }}><RadioTower size={12} />{x.name}</Link>)}
+                        {ls.map((s) => <Link key={s.id} href={`/app/stacks/${s.id}`} class="chip" style={{ marginRight: 4, textDecoration: 'none' }}><Layers size={12} />{s.name}</Link>)}
+                      </span>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  },
+                },
+                { key: 'createdAt', label: 'Created', render: (t) => <span class="small text-2">{timeAgo(t.createdAt)}</span> },
+                {
+                  key: 'actions',
+                  label: '',
+                  class: 'actions',
+                  sort: false,
+                  render: (t) => (
+                    <span class="row" style={{ gap: 2, flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
+                      <Button size="sm" variant={routesFor && routesFor.id === t.id ? 'soft' : 'plain'} icon={Route} onClick={() => setRoutesFor(routesFor && routesFor.id === t.id ? null : t)}>Hostnames</Button>
+                      <IconButton size="sm" variant="success" icon={Play} title="Run connector" loading={busy === `conn-${t.id}`} onClick={() => setRunning(t)} />
+                      <IconButton size="sm" variant="danger" icon={Trash2} title="Delete tunnel" loading={busy === `del-${t.id}`} onClick={() => deleteTunnel(t)} />
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          )}
         </Card>
       )}
 
       {conn && routesFor && (
-        <Card title={`Public hostnames - ${routesFor.name}`} icon={Route} noBody actions={<Button size="sm" variant="soft" icon={CirclePlus} onClick={() => setRouteOpen(true)}>Add hostname</Button>}>
-          <table class="table">
-            <thead>
-              <tr><th>Hostname</th><th>Service</th><th>Stack</th><th class="actions" /></tr>
-            </thead>
-            <tbody>
-              {routes.loading && !routes.data ? (
-                <tr><td colSpan={4}><Empty icon={Route} title="Loading..."><Spinner /></Empty></td></tr>
-              ) : !(routes.data && routes.data.routes.length) ? (
-                <tr><td colSpan={4}><Empty icon={Route} title="No public hostnames">Add one manually or link a stack to this tunnel.</Empty></td></tr>
-              ) : (
-                routes.data.routes.map((r) => {
-                  const s = ((stacks.data && stacks.data.stacks) || []).find((x) => x.tunnel && x.tunnel.hostname === r.hostname);
-                  return (
-                    <tr key={r.hostname}>
-                      <td class="name-cell"><a href={`https://${r.hostname}`} target="_blank" rel="noopener noreferrer" class="row" style={{ gap: 4 }}><Globe size={13} />{r.hostname}<ExternalLink size={11} /></a></td>
-                      <td class="mono small">{r.service}</td>
-                      <td>{s ? <Link href={`/app/stacks/${s.id}`} class="chip" style={{ textDecoration: 'none' }}><Layers size={12} />{s.name}</Link> : <span class="muted small">manual</span>}</td>
-                      <td class="actions"><IconButton size="sm" variant="danger" icon={Trash2} title={s ? 'Managed by a stack - edit the stack instead' : 'Remove'} disabled={!!s} loading={busy === `r-${r.hostname}`} onClick={() => removeRoute(r)} /></td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+        <Card title={`Public hostnames - ${routesFor.name}`} icon={Route} noBody actions={
+            <>
+              <BulkBar count={routesPicked.length} onClear={() => setPickedRoutes(new Set())}>
+                <Button size="sm" variant="danger" icon={Trash2} loading={busy === 'bulk-routes'} onClick={bulkRemoveRoutes}>Remove + DNS</Button>
+              </BulkBar>
+              <Button size="sm" variant="soft" icon={CirclePlus} onClick={() => setRouteOpen(true)}>Add hostname</Button>
+            </>
+          }>
+          <DataTable
+            rows={(routes.data && routes.data.routes) || []}
+            rowKey={(r) => r.hostname}
+            selectable
+            selected={pickedRoutes}
+            onSelect={setPickedRoutes}
+            canSelect={(r) => !stackOfRoute(r)}
+            initialSort={{ key: 'hostname', dir: 1 }}
+            empty={routes.loading ? <Empty icon={Route} title="Loading..."><Spinner /></Empty> : <Empty icon={Route} title="No public hostnames">Add one manually or link a stack to this tunnel.</Empty>}
+            columns={[
+              { key: 'hostname', label: 'Hostname', render: (r) => <span class="name-cell"><a href={`https://${r.hostname}`} target="_blank" rel="noopener noreferrer" class="row" style={{ gap: 4 }}><Globe size={13} />{r.hostname}<ExternalLink size={11} /></a></span> },
+              { key: 'service', label: 'Service', render: (r) => <span class="mono small">{r.service}</span> },
+              { key: 'stack', label: 'Stack', sort: (r) => (stackOfRoute(r) || {}).name || '', render: (r) => { const s = stackOfRoute(r); return s ? <Link href={`/app/stacks/${s.id}`} class="chip" style={{ textDecoration: 'none' }}><Layers size={12} />{s.name}</Link> : <span class="muted small">manual</span>; } },
+              { key: 'actions', label: '', class: 'actions', sort: false, render: (r) => { const s = stackOfRoute(r); return <IconButton size="sm" variant="danger" icon={Trash2} title={s ? 'Managed by a stack - edit the stack instead' : 'Remove'} disabled={!!s} loading={busy === `r-${r.hostname}`} onClick={() => removeRoute(r)} />; } },
+            ]}
+          />
         </Card>
       )}
 

@@ -287,8 +287,9 @@ export function Toasts() {
 /**
  * Sortable/selectable table. Sorting and filtering happen entirely client side.
  * columns: [{ key, label, render(row), sort: value|fn|false, class }]
+ * canSelect(row) disables the checkbox of rows that cannot take bulk actions.
  */
-export function DataTable({ columns, rows, rowKey, selectable, selected, onSelect, empty, initialSort, rowClass }) {
+export function DataTable({ columns, rows, rowKey, selectable, selected, onSelect, empty, initialSort, rowClass, canSelect = () => true }) {
   const [sort, setSort] = useState(initialSort || null);
   const sorted = useMemo(() => {
     if (!sort) return rows;
@@ -302,8 +303,9 @@ export function DataTable({ columns, rows, rowKey, selectable, selected, onSelec
       return r * sort.dir;
     });
   }, [rows, sort, columns]);
-  const allSelected = selectable && rows.length > 0 && rows.every((r) => selected.has(rowKey(r)));
-  const toggleAll = () => onSelect(allSelected ? new Set() : new Set(rows.map(rowKey)));
+  const pickable = selectable ? rows.filter(canSelect) : [];
+  const allSelected = selectable && pickable.length > 0 && pickable.every((r) => selected.has(rowKey(r)));
+  const toggleAll = () => onSelect(allSelected ? new Set() : new Set(pickable.map(rowKey)));
   const toggle = (k) => {
     const n = new Set(selected);
     if (n.has(k)) n.delete(k);
@@ -350,7 +352,7 @@ export function DataTable({ columns, rows, rowKey, selectable, selected, onSelec
                 <tr key={k} class={`${selectable && selected.has(k) ? 'selected' : ''} ${rowClass ? rowClass(r) : ''}`}>
                   {selectable && (
                     <td>
-                      <input type="checkbox" checked={selected.has(k)} onChange={() => toggle(k)} aria-label="Select row" />
+                      <input type="checkbox" checked={selected.has(k)} disabled={!canSelect(r)} onChange={() => toggle(k)} aria-label="Select row" />
                     </td>
                   )}
                   {columns.map((c) => (
@@ -365,6 +367,18 @@ export function DataTable({ columns, rows, rowKey, selectable, selected, onSelec
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** Toolbar segment shown while rows are selected: count, bulk action buttons, clear. */
+export function BulkBar({ count, onClear, children }) {
+  if (!count) return null;
+  return (
+    <span class="bulk-bar">
+      <b>{count} selected</b>
+      {children}
+      <Button size="sm" variant="plain" icon={X} onClick={onClear}>Clear</Button>
+    </span>
   );
 }
 

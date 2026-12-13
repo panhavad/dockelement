@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   PanelLeftClose, PanelLeftOpen, CircleHelp, Moon, Sun, LogOut, UserCog, ShieldCheck, LayoutDashboard, Layers, Container, Package, Network,
   HardDrive, Cloud, Users, Ticket, Settings, History, CirclePlus, ChevronsLeft, ChevronsRight, RefreshCw, Ticket as TicketIcon, Hourglass, Shield,
-  Server, RadioTower, ChevronsUpDown, Check, Settings2,
+  Server, RadioTower, ChevronsUpDown, Check, Settings2, Globe2,
 } from 'lucide-preact';
 import { api } from '../api.js';
 import { appStore, useApp, setTheme, toast, isActive, useApi, setEnv, currentEnv, loadEnvironments } from '../state.js';
@@ -204,6 +204,7 @@ function Sidebar({ path }) {
       </div>
       {active && <EnvSwitcher collapsed={sidebarCollapsed} />}
       <nav class="sidebar-scroll">
+        <NavItem href="/app/overview" icon={Globe2} label="Overview" active={is('/app/overview')} disabled={!active} tour="nav-overview" />
         <NavItem href="/app" icon={LayoutDashboard} label="Dashboard" active={is('/app', true)} disabled={!active} tour="nav-dashboard" />
         <NavItem href="/app/environments" icon={RadioTower} label="Environments" active={is('/app/environments')} disabled={!active} tour="nav-environments" />
         <div class="nav-group">

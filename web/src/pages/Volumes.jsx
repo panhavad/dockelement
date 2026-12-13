@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks';
 import { HardDrive, CirclePlus, Trash2, RefreshCw, Tag, Eraser, Cable } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, toast } from '../state.js';
-import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, Select, confirmDialog } from '../components/ui.jsx';
+import { useApi, useAction, toast, runBulk } from '../state.js';
+import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, Select, confirmDialog, BulkBar } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { timeAgo, formatBytes } from '../util.js';
 
@@ -13,7 +13,15 @@ export function Volumes() {
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ name: '', driver: 'local' });
   const [busy, run] = useAction();
+  const [selected, setSelected] = useState(new Set());
   useRefresh(() => vols.reload(true));
+  const picked = ((vols.data && vols.data.Volumes) || []).filter((v) => selected.has(v.Name));
+  const bulkRemove = async () => {
+    if (!(await confirmDialog({ title: `Remove ${picked.length} volume(s)?`, message: `${picked.map((v) => v.Name).join(', ')}. All data stored in them is permanently deleted; volumes in use cannot be removed.`, danger: true, confirmText: 'Remove', confirmIcon: Trash2 }))) return;
+    await run('bulk', () => runBulk(picked, (v) => api.del(`/api/docker/volumes/${encodeURIComponent(v.Name)}`), { done: 'Volumes removed', name: (v) => v.Name }));
+    setSelected(new Set());
+    vols.reload(true);
+  };
   const used = (name) => (containers.data || []).filter((c) => (c.Mounts || []).some((m) => m.Name === name));
   const rows = ((vols.data && vols.data.Volumes) || []).filter((v) => !q || v.Name.toLowerCase().includes(q.toLowerCase()));
   const remove = async (v) => {
@@ -56,11 +64,17 @@ export function Volumes() {
             <SearchInput value={q} onInput={setQ} placeholder="Search volumes" />
           </div>
           <span class="spacer" />
+          <BulkBar count={picked.length} onClear={() => setSelected(new Set())}>
+            <Button size="sm" variant="danger" icon={Trash2} loading={busy === 'bulk'} onClick={bulkRemove}>Remove</Button>
+          </BulkBar>
           <IconButton icon={RefreshCw} title="Refresh" onClick={() => vols.reload()} />
         </div>
         <DataTable
           rows={rows}
           rowKey={(v) => v.Name}
+          selectable
+          selected={selected}
+          onSelect={setSelected}
           initialSort={{ key: 'Name', dir: 1 }}
           columns={[
             { key: 'Name', label: 'Name', render: (v) => <span class="name-cell mono" style={{ fontSize: 12.5 }}>{v.Name}</span> },

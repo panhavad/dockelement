@@ -78,6 +78,26 @@ toast.error = (m) => toast(m, 'error', 7000);
 export const isActive = (user) => !!user && user.state === 'active';
 
 /**
+ * Runs `fn` for each selected item one after another and reports the outcome
+ * once: "Removed 3", or which ones failed and why.
+ */
+export async function runBulk(items, fn, { done = 'Done', name = (x) => String(x) } = {}) {
+  let ok = 0;
+  const failed = [];
+  for (const item of items) {
+    try {
+      await fn(item);
+      ok++;
+    } catch (err) {
+      failed.push(`${name(item)}: ${err.message}`);
+    }
+  }
+  if (ok) toast.success(`${done}: ${ok} of ${items.length}`);
+  if (failed.length) toast.error(`${failed.length} failed - ${failed.slice(0, 3).join('; ')}${failed.length > 3 ? '; ...' : ''}`);
+  return { ok, failed };
+}
+
+/**
  * Data hook with optional polling. Polling pauses while the tab is hidden so
  * idle browsers do not load the server.
  */

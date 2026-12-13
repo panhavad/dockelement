@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Layers, CirclePlus, Rocket, Square, Play, Trash2, Globe, RefreshCw, Pencil, Timer, Boxes, Import, Unlink, FileCode, TriangleAlert, Lock, ArrowRightLeft } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, useApp, currentEnv, toast } from '../state.js';
+import { useApi, useAction, useApp, currentEnv, toast, runBulk } from '../state.js';
 import { Link, navigate } from '../router.jsx';
-import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, GitHubIcon, Modal, Alert, Spinner, confirmDialog } from '../components/ui.jsx';
+import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, GitHubIcon, Modal, Alert, Spinner, confirmDialog, BulkBar } from '../components/ui.jsx';
 import { CodeEditor } from '../components/CodeEditor.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { MigrateModal } from '../components/Migrate.jsx';
@@ -104,6 +104,8 @@ export function StacksList() {
   const [q, setQ] = useState('');
   const [importing, setImporting] = useState(null);
   const [moving, setMoving] = useState(null);
+  const [selected, setSelected] = useState(new Set());
+  const [pickedExt, setPickedExt] = useState(new Set());
   const [busy, run] = useAction();
   useRefresh(() => {
     stacks.reload(true);
@@ -140,6 +142,50 @@ export function StacksList() {
       containers.reload(true);
       window.dispatchEvent(new CustomEvent('de-stacks-changed'));
     }, action === 'deploy' ? `Deployment of ${s.name} started` : `Stack ${s.name}: ${action} done`);
+
+  const picked = list.filter((s) => selected.has(s.id) && !s.busy);
+  const afterBulk = () => {
+    stacks.reload(true);
+    containers.reload(true);
+    discovered.reload(true);
+    window.dispatchEvent(new CustomEvent('de-stacks-changed'));
+  };
+  const bulk = (action, done) =>
+    run('bulk', async () => {
+      await runBulk(picked, (s) => api.post(`/api/stacks/${s.id}/${action}`), { done, name: (s) => s.name });
+      setSelected(new Set());
+      afterBulk();
+    });
+  const bulkDelete = async () => {
+    const ok = await confirmDialog({ title: `Delete ${picked.length} stack(s)?`, message: `${picked.map((s) => s.name).join(', ')}. Their containers are stopped and removed; linked tunnel routes and DNS records are removed too.`, confirmText: 'Delete stacks', danger: true, checkbox: 'Also remove named volumes (data loss)', confirmIcon: Trash2 });
+    if (!ok) return;
+    await run('bulk', async () => {
+      await runBulk(picked, (s) => api.del(`/api/stacks/${s.id}${ok.checked ? '?volumes=1' : ''}`), { done: 'Stacks deleted', name: (s) => s.name });
+      setSelected(new Set());
+      afterBulk();
+    });
+  };
+
+  const importable = external.filter((e) => e.importable);
+  const extPicked = importable.filter((e) => pickedExt.has(e.name));
+  const toggleExt = (name) => setPickedExt((p) => {
+    const n = new Set(p);
+    if (n.has(name)) n.delete(name);
+    else n.add(name);
+    return n;
+  });
+  const bulkImport = async () => {
+    const ok = await confirmDialog({ title: `Import ${extPicked.length} project(s)?`, message: `${extPicked.map((e) => e.name).join(', ')} become managed stacks under the same names. Their containers keep running untouched; the compose file is rebuilt from the running containers (open a stack afterwards to review it).`, confirmText: 'Import', confirmIcon: Import });
+    if (!ok) return;
+    await run('bulk-import', async () => {
+      await runBulk(extPicked, async (e) => {
+        const p = await api.get(`/api/stacks/discovered/${encodeURIComponent(e.name)}`);
+        await api.post('/api/stacks/import', { project: e.name, compose: p.compose, redeploy: false });
+      }, { done: 'Projects imported', name: (e) => e.name });
+      setPickedExt(new Set());
+      afterBulk();
+    });
+  };
 
   const remove = async (s) => {
     const ok = await confirmDialog({ title: `Delete stack ${s.name}?`, message: 'All containers of this stack will be stopped and removed. Linked tunnel routes and DNS records are removed too.', confirmText: 'Delete stack', danger: true, checkbox: 'Also remove named volumes (data loss)', confirmIcon: Trash2 });
@@ -253,12 +299,22 @@ export function StacksList() {
             <SearchInput value={q} onInput={setQ} placeholder="Search stacks or repositories" />
           </div>
           <span class="spacer" />
+          <BulkBar count={picked.length} onClear={() => setSelected(new Set())}>
+            <Button size="sm" variant="primary" icon={Rocket} loading={busy === 'bulk'} onClick={() => bulk('deploy', 'Deployments started')}>Redeploy</Button>
+            <Button size="sm" variant="success" icon={Play} disabled={!!busy} onClick={() => bulk('start', 'Stacks started')}>Start</Button>
+            <Button size="sm" icon={Square} disabled={!!busy} onClick={() => bulk('stop', 'Stacks stopped')}>Stop</Button>
+            <Button size="sm" variant="danger" icon={Trash2} disabled={!!busy} onClick={bulkDelete}>Delete</Button>
+          </BulkBar>
           <IconButton icon={RefreshCw} title="Refresh" onClick={() => stacks.reload()} />
         </div>
         <DataTable
           columns={columns}
           rows={list}
           rowKey={(s) => s.id}
+          selectable
+          selected={selected}
+          onSelect={setSelected}
+          canSelect={(s) => !s.busy}
           initialSort={{ key: 'name', dir: 1 }}
           empty={
             <Empty icon={Layers} title={stacks.loading ? 'Loading stacks...' : 'No stacks yet'}>
@@ -268,11 +324,32 @@ export function StacksList() {
         />
       </Card>
       {external.length > 0 && (
-        <Card title="Unmanaged compose projects" icon={Boxes} hint="Found on the engine - import to manage here" bodyClass="">
+        <Card
+          title="Unmanaged compose projects"
+          icon={Boxes}
+          hint={extPicked.length ? '' : 'Found on the engine - import to manage here'}
+          actions={
+            <BulkBar count={extPicked.length} onClear={() => setPickedExt(new Set())}>
+              <Button size="sm" variant="primary" icon={Import} loading={busy === 'bulk-import'} onClick={bulkImport}>Import</Button>
+            </BulkBar>
+          }
+          bodyClass=""
+        >
           <table class="table">
+            <thead>
+              <tr>
+                <th style={{ width: 36 }}>
+                  <input type="checkbox" aria-label="Select all" disabled={!importable.length} checked={importable.length > 0 && extPicked.length === importable.length} onChange={() => setPickedExt(extPicked.length === importable.length ? new Set() : new Set(importable.map((e) => e.name)))} />
+                </th>
+                <th>Project</th>
+                <th>Containers</th>
+                <th class="actions" />
+              </tr>
+            </thead>
             <tbody>
               {external.map((e) => (
-                <tr key={e.name}>
+                <tr key={e.name} class={pickedExt.has(e.name) ? 'selected' : ''}>
+                  <td><input type="checkbox" aria-label="Select project" disabled={!e.importable} checked={pickedExt.has(e.name)} onChange={() => toggleExt(e.name)} /></td>
                   <td class="name-cell">
                     {e.name}
                     <small>{e.services.join(', ') || '-'}{e.configFiles ? ` - ${e.configFiles}` : ''}</small>

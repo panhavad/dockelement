@@ -449,3 +449,14 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .check-line { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 12.5px; line-height: 1.45; }
 .check-line input { margin-top: 2px; flex: none; }
 .perm-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.bulk-bar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 6px 3px 10px; border-radius: 8px; background: var(--primary-soft); color: var(--primary-soft-text); font-size: 12.5px; }
+.bulk-bar > b { margin-right: 4px; }
+
+/* Overview: one tile per environment */
+.env-overview { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.env-tile { padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.env-tile.current { border-color: var(--primary); }
+.env-tile-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.env-tile-nums > span { display: flex; flex-direction: column; }
+.env-tile-nums b { font-size: 18px; line-height: 1.1; }
+.env-tile-nums small { color: var(--muted); font-size: 11.5px; }

@@ -4,8 +4,8 @@ import {
   Hash, StickyNote, Settings, Save, Globe, LayoutTemplate, UserRoundPlus, Timer, Network, History, Search, Infinity as InfinityIcon, Dices, Server, CircleCheck, Eraser, ShieldCheck,
 } from 'lucide-preact';
 import { api } from '../api.js';
-import { useApi, useAction, useApp, toast, appStore, loadEnvironments } from '../state.js';
-import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, PasswordInput, Select, Switch, Alert, GoogleIcon, confirmDialog } from '../components/ui.jsx';
+import { useApi, useAction, useApp, toast, appStore, loadEnvironments, runBulk } from '../state.js';
+import { Card, Badge, Button, IconButton, DataTable, SearchInput, Empty, Modal, Field, Input, PasswordInput, Select, Switch, Alert, GoogleIcon, confirmDialog, BulkBar } from '../components/ui.jsx';
 import { PageHead, useRefresh } from '../components/Page.jsx';
 import { formatDate, timeAgo, copyText } from '../util.js';
 
@@ -144,6 +144,7 @@ export function AdminUsers() {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState('all');
   const [modal, setModal] = useState(null);
+  const [picked, setPicked] = useState(new Set());
   const [busy, run] = useAction();
   useRefresh(() => users.reload(true));
   const all = (users.data && users.data.users) || [];
@@ -161,6 +162,22 @@ export function AdminUsers() {
   const reset2fa = async (u) => {
     if (!(await confirmDialog({ title: `Reset 2FA for ${u.username}?`, message: 'Their authenticator app will no longer be required. They can set it up again from Account settings.', confirmText: 'Reset 2FA', confirmIcon: ShieldOff, danger: true }))) return;
     run(`t-${u.id}`, async () => { await api.post(`/api/admin/users/${u.id}/reset-2fa`); users.reload(true); }, '2FA reset');
+  };
+  const sel = rows.filter((u) => picked.has(u.id) && u.id !== me.id);
+  const selPending = sel.filter((u) => !u.approved);
+  const bulkApprove = () =>
+    run('bulk', async () => {
+      await runBulk(selPending, (u) => api.patch(`/api/admin/users/${u.id}`, { approved: true }), { done: 'Users approved', name: (u) => u.username });
+      setPicked(new Set());
+      users.reload(true);
+    });
+  const bulkRemove = async () => {
+    if (!(await confirmDialog({ title: `Remove ${sel.length} user(s)?`, message: `${sel.map((u) => u.username).join(', ')} and all their sessions are deleted. Stacks they created keep running.`, confirmText: 'Remove users', confirmIcon: Trash2, danger: true }))) return;
+    await run('bulk', async () => {
+      await runBulk(sel, (u) => api.del(`/api/admin/users/${u.id}`), { done: 'Users removed', name: (u) => u.username });
+      setPicked(new Set());
+      users.reload(true);
+    });
   };
   const remove = async (u) => {
     if (!(await confirmDialog({ title: `Remove ${u.username}?`, message: 'The account and all its sessions are deleted. Stacks they created keep running.', confirmText: 'Remove user', confirmIcon: Trash2, danger: true }))) return;
@@ -182,10 +199,19 @@ export function AdminUsers() {
           {[['all', `All ${all.length}`], ['pending', `Pending ${count('pending')}`], ['active', `Active ${count('active')}`], ['expired', `Expired ${count('expired')}`], ['admin', `Admins ${count('admin')}`]].map(([k, l]) => (
             <button key={k} type="button" class={`chip ${filter === k ? 'primary' : ''}`} onClick={() => setFilter(k)}>{l}</button>
           ))}
+          <span class="spacer" />
+          <BulkBar count={sel.length} onClear={() => setPicked(new Set())}>
+            <Button size="sm" variant="success" icon={UserCheck} disabled={!selPending.length || !!busy} loading={busy === 'bulk'} onClick={bulkApprove}>Approve{selPending.length ? ` (${selPending.length})` : ''}</Button>
+            <Button size="sm" variant="danger" icon={Trash2} disabled={!!busy} onClick={bulkRemove}>Remove</Button>
+          </BulkBar>
         </div>
         <DataTable
           rows={rows}
           rowKey={(u) => u.id}
+          selectable
+          selected={picked}
+          onSelect={setPicked}
+          canSelect={(u) => u.id !== me.id}
           initialSort={{ key: 'username', dir: 1 }}
           columns={[
             {
@@ -237,6 +263,7 @@ export function AdminLicenses() {
   const [f, setF] = useState({ preset: '30', days: '30', lifetime: false, count: '1', note: '' });
   const [fresh, setFresh] = useState([]);
   const [q, setQ] = useState('');
+  const [picked, setPicked] = useState(new Set());
   const [busy, run] = useAction();
   useRefresh(() => lic.reload(true));
   const days = f.preset === 'custom' ? Number(f.days) : Number(f.preset);
@@ -251,6 +278,15 @@ export function AdminLicenses() {
     run(l.id, async () => { await api.del(`/api/admin/licenses/${l.id}`); lic.reload(true); }, 'License revoked');
   };
   const list = ((lic.data && lic.data.licenses) || []).filter((l) => !q || (l.key || '').includes(q.toUpperCase()) || l.note.toLowerCase().includes(q.toLowerCase()) || (l.redeemedByName || '').includes(q));
+  const sel = list.filter((l) => picked.has(l.id) && !l.redeemedAt && !l.revoked);
+  const bulkRevoke = async () => {
+    if (!(await confirmDialog({ title: `Revoke ${sel.length} license key(s)?`, message: `Keys ending in ${sel.map((l) => l.keyHint).join(', ')} can no longer be redeemed.`, danger: true, confirmText: 'Revoke keys', confirmIcon: Ban }))) return;
+    await run('bulk', async () => {
+      await runBulk(sel, (l) => api.del(`/api/admin/licenses/${l.id}`), { done: 'License keys revoked', name: (l) => l.keyHint });
+      setPicked(new Set());
+      lic.reload(true);
+    });
+  };
   const status = (l) => (l.revoked ? ['red', 'Revoked'] : l.redeemedAt ? ['blue', 'Redeemed'] : ['green', 'Available']);
   return (
     <div class="page">
@@ -294,10 +330,19 @@ export function AdminLicenses() {
             <SearchInput value={q} onInput={setQ} placeholder="Search keys, notes or users" />
           </div>
           <span class="small text-2">{((lic.data && lic.data.licenses) || []).filter((l) => !l.redeemedAt && !l.revoked).length} available</span>
+          <span class="spacer" />
+          <BulkBar count={sel.length} onClear={() => setPicked(new Set())}>
+            <Button size="sm" icon={Copy} disabled={!sel.some((l) => l.key)} onClick={() => copyText(sel.filter((l) => l.key).map((l) => l.key).join('\n')).then(() => toast.success('Keys copied'))}>Copy</Button>
+            <Button size="sm" variant="danger" icon={Ban} loading={busy === 'bulk'} onClick={bulkRevoke}>Revoke</Button>
+          </BulkBar>
         </div>
         <DataTable
           rows={list}
           rowKey={(l) => l.id}
+          selectable
+          selected={picked}
+          onSelect={setPicked}
+          canSelect={(l) => !l.redeemedAt && !l.revoked}
           initialSort={{ key: 'createdAt', dir: -1 }}
           columns={[
             { key: 'key', label: 'Key', sort: (l) => l.key || l.keyHint, render: (l) => <span class="mono small">{l.key || `DE-*****-*****-*****-${l.keyHint}`}</span> },

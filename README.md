@@ -15,6 +15,8 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | Polling mode | Per stack: check the branch every 1 minute to 6 hours and redeploy automatically on a new commit. Optional webhook URL for push-based redeploys. |
 | Cloudflare Tunnels | Connect Cloudflare with an API token, list, create and delete tunnels, run a `cloudflared` connector container (`tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 run --token <TOKEN>` on `tunnel_net`, restart `unless-stopped` - HTTP/2 over IPv4 also works where QUIC/UDP or IPv6 is blocked), and manage public hostnames. **Tunnel information is system-wide** - connections, tunnels, hostnames and connector status (origin IP, Cloudflare data centers, cloudflared version, as reported by Cloudflare) look the same whichever environment is selected and do not depend on any environment being online. **Run connector** asks on which environment to start it. **Each environment has its own assigned tunnel** (the one whose connector runs on that host): new stacks there publish through it by default, and moved stacks switch to it automatically. Edge environments created with a Cloudflare tunnel use it, and starting a connector on an environment without one assigns it. **On a stack you pick the tunnel, service, port and hostname.** On deploy DockElement attaches the service to `tunnel_net`, writes the ingress rule and creates the proxied DNS record, so the site is live as soon as the deploy finishes. |
 | Edge environments | **One management UI for many Docker hosts.** Every other machine runs the small DockElement **edge agent** (`docker-compose.edge.yml`), published at its own URL - DockElement can create the Cloudflare Tunnel, hostname and DNS record for it in one click. Switch environments from the sidebar; containers, images, networks, volumes, stacks (including Git + polling + tunnel publishing) and connectors work the same on every host. Requests are HMAC-signed per environment, with a heartbeat showing online/offline, host and Docker info. |
+| Overview | **One dashboard for every environment** (*Overview* in the sidebar): totals, a tile per environment (running / stopped containers, stacks, online state), **every container of every host in one table** with an Environment column, search, environment and state filters, and **all stacks** across environments. Select rows from different hosts and start, stop, restart or remove them together; redeploy, start or stop stacks in bulk. Offline environments are flagged and skipped without blocking the rest. |
+| Select and act | **Every list has checkboxes and bulk actions**: containers (start, stop, restart, remove), stacks (redeploy, start, stop, delete with optional volumes), unmanaged compose projects (import), images (pull latest, remove), networks and volumes (remove), tunnels (delete), public hostnames (remove together with their DNS records), users (approve, remove) and license keys (copy, revoke). Rows that cannot take the action (built-in networks, your own account, stack-managed hostnames, redeemed keys) cannot be selected. Each run reports how many succeeded and why any failed. |
 | Resources | Containers (start, stop, restart, pause, kill, remove, bulk actions, logs, live CPU/memory/network stats, inspect, quick-run), images (pull job, remove, prune), networks (create, remove), volumes (create, remove, prune). |
 | Accounts | First user to sign up becomes administrator. Later registrations need approval: they can sign in but every feature is disabled. Admins add and remove users, reset passwords and 2FA, set roles and expiration dates. |
 | Security | TOTP 2FA (authenticator app) for every user with recovery codes, optional enforcement. Google SSO configured from the UI (client ID and secret). Rate limiting, CSRF protection, strict security headers, secrets encrypted at rest. |
@@ -40,7 +42,8 @@ A fast, lightweight Docker control panel inspired by [Portainer](https://www.por
 | ![Import list](docs/screenshots/stacks-import-list.png) Imported stack and unmanaged compose projects | ![Import dialog](docs/screenshots/stacks-import-dialog.png) Import: compose rebuilt from the running containers |
 | ![Environment tunnels](docs/screenshots/environments-tunnels.png) A Cloudflare tunnel assigned to each environment | ![Move dialog](docs/screenshots/stack-migrate.png) Move a stack: data to copy and tunnel switch |
 | ![Moved](docs/screenshots/stack-migrated.png) Every file verified, route switched to the new tunnel | ![Token permissions](docs/screenshots/tunnels-permissions.png) Missing Cloudflare token permissions detected, fixed with Update token |
-| ![Shared tunnels](docs/screenshots/tunnels-shared.png) System-wide tunnel information, connector status from Cloudflare | |
+| ![Shared tunnels](docs/screenshots/tunnels-shared.png) System-wide tunnel information, connector status from Cloudflare | ![Bulk actions](docs/screenshots/bulk-actions.png) Select rows and act on them together (here: stacks) |
+| ![Overview](docs/screenshots/overview.png) Overview: every environment and every container in one place, bulk actions across hosts | |
 
 ## Quick start (local development, no Docker needed)
 
@@ -415,6 +418,19 @@ flowchart LR
   P & L & St & J & R --> E[(Docker Engine)]
 ```
 
+### Overview and bulk actions
+
+```mermaid
+flowchart LR
+  O[Overview page] -->|GET /api/environments| Env[Environment list]
+  O -->|"for each environment in parallel: GET /api/docker/containers/json?env=id"| L[Local engine] & E1[Edge agent 1] & E2[Edge agent N]
+  O -->|GET /api/stacks| S[All stacks]
+  Sel[Selected rows] -->|"one request per row, sent to that row's environment (?env=id)"| L & E1 & E2
+  Sel --> R[Toast: done x of n, failures listed]
+```
+
+The Overview loads each environment independently, so a slow or offline edge host only marks its own tile as unreachable. Bulk actions on every page run one request per selected row, in order, keep going when one row fails, then report how many succeeded and why the others failed. The selection is cleared after each action, so a later action never reuses rows from an earlier one.
+
 ### Updates without stale caches
 
 ```mermaid
@@ -484,7 +500,7 @@ Tests run against in-process mocks of the Docker Engine, GitHub, Cloudflare and 
 ### Test summary
 
 <!-- TEST-SUMMARY:START -->
-Last run: 2026-12-13 14:50 UTC - **79/79 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
+Last run: 2026-12-13 15:21 UTC - **79/79 passed** (0 failed) on Node.js v26.13.0. Full report: [reports/TEST-REPORT.md](reports/TEST-REPORT.md).
 
 | Suite | Tests | Passed | Failed |
 | --- | ---: | ---: | ---: |

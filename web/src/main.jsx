@@ -14,6 +14,7 @@ import { Toasts, ConfirmHost, Spinner } from './components/ui.jsx';
 import { Landing } from './pages/Landing.jsx';
 import { Login } from './pages/Login.jsx';
 import { Dashboard } from './pages/Dashboard.jsx';
+import { Overview } from './pages/Overview.jsx';
 import { StacksList } from './pages/Stacks.jsx';
 import { StackEditor } from './pages/StackEditor.jsx';
 import { Containers, ContainerDetail } from './pages/Containers.jsx';
@@ -31,6 +32,7 @@ document.documentElement.dataset.theme = appStore.get().theme;
 
 const APP_ROUTES = [
   ['/app', Dashboard],
+  ['/app/overview', Overview],
   ['/app/stacks', StacksList],
   ['/app/stacks/new', StackEditor],
   ['/app/stacks/:id', StackEditor],
